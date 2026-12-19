@@ -23,6 +23,7 @@ import {
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -352,10 +353,24 @@ function createMainWindow() {
 }
 
 // ============================================================================
-// 3. 零闪屏、四边吸附、自由拖拽 Windows 桌面 3A 便签管理器
+// 3. 零闪屏、四边吸附、自由拖拽与八向自由拉伸缩放 Windows 桌面 3A 便签管理器
 // ============================================================================
-const STRIP_THICKNESS = 32;
-const TITLE_COLLAPSED_HEIGHT = 46;
+const STRIP_WIDTH_VERTICAL = 36; // 停靠在屏幕左/右侧时的宽度，保证竖排标题清晰可见
+const STRIP_HEIGHT_HORIZONTAL = 34; // 停靠在屏幕顶/底部时的高度，保证横排标题清晰可见
+const TITLE_COLLAPSED_HEIGHT = 44;
+const MIN_STICKY_W = 260;
+const MIN_STICKY_H = 180;
+const MAX_STICKY_W = 920;
+const MAX_STICKY_H = 820;
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
 
 function computeOverlapRatio(a, b) {
   const x1 = Math.max(a.x, b.x);
@@ -392,24 +407,24 @@ function syncStickyGeometry(entry, collapsed) {
 
   let target = null;
   if (entry.dockedEdge) {
-    // 贴四边吸附模式（上下左右）
+    // 贴四边吸附模式（上下左右，保留充足尺寸以完整展示便签标题）
     if (entry.collapsed) {
       if (entry.dockedEdge === 'right') {
-        const sh = Math.min(180, Math.max(118, h - 36));
+        const sh = Math.min(228, Math.max(140, h - 20));
         const sy = Math.max(wa.y + 8, Math.min(wa.y + wa.height - sh - 8, entry.anchorPos.y));
-        target = { x: wa.x + wa.width - STRIP_THICKNESS, y: sy, width: STRIP_THICKNESS, height: sh };
+        target = { x: wa.x + wa.width - STRIP_WIDTH_VERTICAL, y: sy, width: STRIP_WIDTH_VERTICAL, height: sh };
       } else if (entry.dockedEdge === 'left') {
-        const sh = Math.min(180, Math.max(118, h - 36));
+        const sh = Math.min(228, Math.max(140, h - 20));
         const sy = Math.max(wa.y + 8, Math.min(wa.y + wa.height - sh - 8, entry.anchorPos.y));
-        target = { x: wa.x, y: sy, width: STRIP_THICKNESS, height: sh };
+        target = { x: wa.x, y: sy, width: STRIP_WIDTH_VERTICAL, height: sh };
       } else if (entry.dockedEdge === 'top') {
-        const sw = Math.min(200, Math.max(136, w - 40));
+        const sw = Math.min(240, Math.max(152, w - 24));
         const sx = Math.max(wa.x + 8, Math.min(wa.x + wa.width - sw - 8, entry.anchorPos.x));
-        target = { x: sx, y: wa.y, width: sw, height: STRIP_THICKNESS };
+        target = { x: sx, y: wa.y, width: sw, height: STRIP_HEIGHT_HORIZONTAL };
       } else if (entry.dockedEdge === 'bottom') {
-        const sw = Math.min(200, Math.max(136, w - 40));
+        const sw = Math.min(240, Math.max(152, w - 24));
         const sx = Math.max(wa.x + 8, Math.min(wa.x + wa.width - sw - 8, entry.anchorPos.x));
-        target = { x: sx, y: wa.y + wa.height - STRIP_THICKNESS, width: sw, height: STRIP_THICKNESS };
+        target = { x: sx, y: wa.y + wa.height - STRIP_HEIGHT_HORIZONTAL, width: sw, height: STRIP_HEIGHT_HORIZONTAL };
       }
     } else {
       // 吸附展开态（紧贴对应边缘完整展示）
@@ -459,7 +474,21 @@ function ensureHoverPoller() {
     const now = Date.now();
 
     for (const entry of stickyEntries.values()) {
-      if (entry.win.isDestroyed() || entry.dragging) continue;
+      if (entry.win.isDestroyed()) continue;
+
+      // 看门狗：若渲染层因失焦/跨屏意外丢失 pointerup，自动安全解除拖拽/缩放锁，彻底杜绝卡死
+      if (entry.dragging && entry.lastInteractionAt && now - entry.lastInteractionAt > 750) {
+        handleStickyDragEnd(entry.noteId);
+      }
+      if (entry.resizing && entry.lastInteractionAt && now - entry.lastInteractionAt > 750) {
+        handleStickyResizeEnd(entry.noteId);
+      }
+
+      if (entry.dragging || entry.resizing) {
+        anyNeedsWatch = true;
+        continue;
+      }
+
       // 贴边吸附时始终支持鼠标靠近展开；非贴边时仅在 hover-expand 模式下自动折叠展开
       const autoCollapsible = Boolean(entry.dockedEdge) || entry.hoverMode === 'hover-expand';
       if (!autoCollapsible) continue;
@@ -522,8 +551,8 @@ function createStickyDesktopWindow(url, opts = {}) {
     return;
   }
 
-  const width = Math.max(290, Math.round(opts.width || 344));
-  const height = Math.max(220, Math.round(opts.height || 276));
+  const width = Math.max(MIN_STICKY_W, Math.min(MAX_STICKY_W, Math.round(opts.width || 344)));
+  const height = Math.max(MIN_STICKY_H, Math.min(MAX_STICKY_H, Math.round(opts.height || 276)));
   const primaryWa = screen.getPrimaryDisplay().workArea;
   const cascade = (stickyEntries.size % 5) * 32;
   const x =
@@ -574,6 +603,9 @@ function createStickyDesktopWindow(url, opts = {}) {
     clickThrough: false,
     dragging: false,
     dragOffset: null,
+    resizing: false,
+    resizeState: null,
+    lastInteractionAt: 0,
     leaveSince: null,
     lastOverlapTargetId: null,
   };
@@ -626,12 +658,15 @@ function handleStickyDragStart(noteId) {
   }
 
   entry.dragging = true;
+  entry.lastInteractionAt = Date.now();
   entry.leaveSince = null;
+  ensureHoverPoller();
 }
 
 function handleStickyDragMove(noteId) {
   const entry = stickyEntries.get(noteId);
   if (!entry || !entry.dragging || !entry.dragOffset || entry.win.isDestroyed()) return;
+  entry.lastInteractionAt = Date.now();
   const cursor = screen.getCursorScreenPoint();
   const nx = Math.round(cursor.x - entry.dragOffset.dx);
   const ny = Math.round(cursor.y - entry.dragOffset.dy);
@@ -715,6 +750,83 @@ function handleStickyDragEnd(noteId) {
   if (entry.hoverMode === 'hover-expand') {
     ensureHoverPoller();
   }
+  sendStickyState(entry);
+  schedulePersistDesktopState();
+}
+
+/** 八向自由拉伸缩放开始 / 移动 / 松手（支持任意四边与四角平滑拖拽缩放并记住尺寸，零闪白边） */
+function handleStickyResizeStart(noteId, edge) {
+  const entry = stickyEntries.get(noteId);
+  if (!entry || entry.win.isDestroyed() || entry.collapsed) return;
+  const cursor = screen.getCursorScreenPoint();
+  const b = entry.win.getBounds();
+  entry.resizing = true;
+  entry.lastInteractionAt = Date.now();
+  entry.leaveSince = null;
+  entry.resizeState = {
+    edge: String(edge || 'se'),
+    startCursorX: cursor.x,
+    startCursorY: cursor.y,
+    startX: b.x,
+    startY: b.y,
+    startW: b.width,
+    startH: b.height,
+  };
+  ensureHoverPoller();
+}
+
+function handleStickyResizeMove(noteId) {
+  const entry = stickyEntries.get(noteId);
+  if (!entry || !entry.resizing || !entry.resizeState || entry.win.isDestroyed()) return;
+  entry.lastInteractionAt = Date.now();
+  const cursor = screen.getCursorScreenPoint();
+  const st = entry.resizeState;
+  const dx = cursor.x - st.startCursorX;
+  const dy = cursor.y - st.startCursorY;
+
+  let nx = st.startX;
+  let ny = st.startY;
+  let nw = st.startW;
+  let nh = st.startH;
+
+  if (st.edge.includes('e')) {
+    nw = Math.max(MIN_STICKY_W, Math.min(MAX_STICKY_W, st.startW + dx));
+  }
+  if (st.edge.includes('s')) {
+    nh = Math.max(MIN_STICKY_H, Math.min(MAX_STICKY_H, st.startH + dy));
+  }
+  if (st.edge.includes('w')) {
+    const targetW = Math.max(MIN_STICKY_W, Math.min(MAX_STICKY_W, st.startW - dx));
+    nx = st.startX + (st.startW - targetW);
+    nw = targetW;
+  }
+  if (st.edge.includes('n')) {
+    const targetH = Math.max(MIN_STICKY_H, Math.min(MAX_STICKY_H, st.startH - dy));
+    ny = st.startY + (st.startH - targetH);
+    nh = targetH;
+  }
+
+  nx = Math.round(nx);
+  ny = Math.round(ny);
+  nw = Math.round(nw);
+  nh = Math.round(nh);
+
+  entry.anchorPos = { x: nx, y: ny };
+  entry.expandedSize = { width: nw, height: nh };
+  entry.win.setBounds({ x: nx, y: ny, width: nw, height: nh }, false);
+}
+
+function handleStickyResizeEnd(noteId) {
+  const entry = stickyEntries.get(noteId);
+  if (!entry || !entry.resizing || entry.win.isDestroyed()) return;
+  entry.resizing = false;
+  entry.resizeState = null;
+  const b = entry.win.getBounds();
+  entry.anchorPos = { x: b.x, y: b.y };
+  entry.expandedSize = {
+    width: Math.max(MIN_STICKY_W, Math.min(MAX_STICKY_W, b.width)),
+    height: Math.max(MIN_STICKY_H, Math.min(MAX_STICKY_H, b.height)),
+  };
   sendStickyState(entry);
   schedulePersistDesktopState();
 }
@@ -861,6 +973,9 @@ if (!gotLock) {
     ipcMain.on('nub:sticky-drag-start', (_ev, { noteId }) => handleStickyDragStart(noteId));
     ipcMain.on('nub:sticky-drag-move', (_ev, { noteId }) => handleStickyDragMove(noteId));
     ipcMain.on('nub:sticky-drag-end', (_ev, { noteId }) => handleStickyDragEnd(noteId));
+    ipcMain.on('nub:sticky-resize-start', (_ev, { noteId, edge }) => handleStickyResizeStart(noteId, edge));
+    ipcMain.on('nub:sticky-resize-move', (_ev, { noteId }) => handleStickyResizeMove(noteId));
+    ipcMain.on('nub:sticky-resize-end', (_ev, { noteId }) => handleStickyResizeEnd(noteId));
 
     ipcMain.on('nub:sticky-auto-dock', (_ev, { noteId, enabled }) => {
       const entry = stickyEntries.get(noteId);
@@ -989,7 +1104,12 @@ if (!gotLock) {
           headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Nub-Desktop' },
         });
         if (!res.ok) {
-          return { currentVersion, latestVersion: currentVersion, hasUpdate: false, releaseUrl: `https://github.com/${GITHUB_REPO}/releases` };
+          return {
+            currentVersion,
+            latestVersion: currentVersion,
+            hasUpdate: false,
+            releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
+          };
         }
         const data = await res.json();
         const tag = String(data.tag_name || '').replace(/^v/i, '') || currentVersion;
@@ -999,12 +1119,146 @@ if (!gotLock) {
         return {
           currentVersion,
           latestVersion: tag,
-          hasUpdate: tag !== currentVersion,
-          downloadUrl: exeAsset?.browser_download_url || data.html_url,
+          hasUpdate: compareSemver(tag, currentVersion) > 0,
+          downloadUrl: exeAsset?.browser_download_url || '',
           releaseUrl: data.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+          releaseNotes: typeof data.body === 'string' ? data.body : '',
         };
       } catch (err) {
         return { currentVersion, error: `检查更新失败：${err?.message || err}` };
+      }
+    });
+
+    // ===== 软件内一键下载并自动静默覆盖安装替换新版本 =====
+    ipcMain.handle('nub:download-and-install-update', async (_ev, opts = {}) => {
+      const sendProgress = (payload) => {
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.webContents.send('nub:update-progress', payload);
+        }
+      };
+
+      try {
+        let downloadUrl = opts?.downloadUrl || '';
+        let latestVersion = String(opts?.latestVersion || '').replace(/^v/i, '');
+
+        if (!downloadUrl) {
+          sendProgress({ phase: 'checking', percent: 0, message: '正在获取最新版本…' });
+          const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Nub-Desktop' },
+          });
+          if (!res.ok) throw new Error(`获取版本信息失败 (${res.status})`);
+          const data = await res.json();
+          latestVersion = String(data.tag_name || '').replace(/^v/i, '') || app.getVersion();
+          const exeAsset = Array.isArray(data.assets)
+            ? data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'))
+            : null;
+          if (compareSemver(latestVersion, app.getVersion()) <= 0) {
+            sendProgress({ phase: 'up-to-date', percent: 100, message: `当前已是最新版本 v${app.getVersion()}` });
+            return { ok: true, upToDate: true, currentVersion: app.getVersion(), latestVersion };
+          }
+          if (!exeAsset?.browser_download_url) {
+            throw new Error('最新版本未找到 Windows 安装包 (.exe)');
+          }
+          downloadUrl = exeAsset.browser_download_url;
+        }
+
+        const safeVer = (latestVersion || 'latest').replace(/[^0-9A-Za-z._-]/g, '');
+        const tempDir = app.getPath('temp');
+        const installerPath = path.join(tempDir, `Nub-Setup-${safeVer}.exe`);
+
+        sendProgress({ phase: 'downloading', percent: 0, message: `正在下载 v${safeVer}…` });
+        const dlRes = await fetch(downloadUrl, {
+          headers: { 'User-Agent': 'Nub-Desktop' },
+          redirect: 'follow',
+        });
+        if (!dlRes.ok || !dlRes.body) {
+          throw new Error(`下载安装包失败 (HTTP ${dlRes.status})`);
+        }
+
+        const totalBytes = Number(dlRes.headers.get('content-length') || 0);
+        const ws = fs.createWriteStream(installerPath);
+        const reader = dlRes.body.getReader();
+        let receivedBytes = 0;
+        let lastEmitAt = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            ws.write(Buffer.from(value));
+            receivedBytes += value.byteLength;
+            const now = Date.now();
+            if (now - lastEmitAt >= 120) {
+              lastEmitAt = now;
+              const percent = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
+              sendProgress({
+                phase: 'downloading',
+                percent,
+                receivedBytes,
+                totalBytes,
+                message: `正在下载 v${safeVer} (${percent}%)`,
+              });
+            }
+          }
+        }
+        await new Promise((resolve, reject) => {
+          ws.on('finish', resolve);
+          ws.on('error', reject);
+          ws.end();
+        });
+
+        const stat = fs.statSync(installerPath);
+        if (stat.size < 1024 * 1024) {
+          throw new Error('安装包下载不完整，请重试');
+        }
+
+        sendProgress({ phase: 'installing', percent: 100, message: '下载完成，正在自动安装替换并重启…' });
+
+        // 仅在正式安装版客户端执行自动覆盖替换重启；未打包开发模式提示安装包路径
+        if (!app.isPackaged) {
+          return {
+            ok: true,
+            devSkippedInstall: true,
+            installerPath,
+            message: `开发模式已下载安装包至 ${installerPath}`,
+          };
+        }
+
+        // 编写 Windows 后台静默更新替换脚本：等待旧进程释放锁 -> NSIS /S 自动覆盖当前安装目录 -> 自动拉起新版 -> 自清理
+        const currentExe = process.execPath;
+        const installDir = path.dirname(currentExe);
+        const batPath = path.join(tempDir, `nub-auto-update-${Date.now()}.cmd`);
+        const batContent = [
+          '@echo off',
+          'chcp 65001 >nul',
+          'timeout /t 2 /nobreak >nul',
+          `start "" /wait "${installerPath}" /S /D=${installDir}`,
+          'timeout /t 1 /nobreak >nul',
+          `start "" "${currentExe}"`,
+          `del /f /q "${installerPath}" >nul 2>&1`,
+          'del /f /q "%~f0" >nul 2>&1',
+        ].join('\r\n');
+        fs.writeFileSync(batPath, batContent, 'utf-8');
+
+        const updater = spawn('cmd.exe', ['/c', batPath], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        updater.unref();
+
+        // 延迟 350ms 返回 IPC 后优雅退出旧版进程，由后台更新器完成无缝静默替换并重启新版
+        setTimeout(() => {
+          persistDesktopStateNow();
+          isQuitting = true;
+          app.quit();
+        }, 350);
+
+        return { ok: true, installing: true, latestVersion: safeVer };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendProgress({ phase: 'error', percent: 0, message: `自动更新失败：${msg}` });
+        return { ok: false, error: msg };
       }
     });
   });

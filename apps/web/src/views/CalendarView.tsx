@@ -340,9 +340,6 @@ export const CalendarView: React.FC = () => {
               </span>
               {selectedDayInfo.festival && <span className="font-medium">{selectedDayInfo.festival}</span>}
               {selectedDayInfo.term && <span className="font-medium">{selectedDayInfo.term}</span>}
-              <span style={{ color: 'var(--on-surface-variant)' }}>
-                · 同时间段自动按「重要度 → 创建时间」排布，支持点击 ← / → 或拖拽手动调序
-              </span>
             </div>
             <div className="flex items-center gap-1.5 text-xs">
               <button
@@ -1014,7 +1011,7 @@ export const CalendarView: React.FC = () => {
 
           {overdueToday.length === 0 && selectedOccs.length === 0 && selectedDone.length === 0 && (
             <div className="py-10 text-center text-sm" style={{ color: 'var(--on-surface-variant)' }}>
-              这一天暂无事项，可在上方快速添加。
+              暂无事项
             </div>
           )}
         </div>

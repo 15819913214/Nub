@@ -156,9 +156,12 @@ export const SettingsView: React.FC = () => {
   const [autoLaunch, setAutoLaunch] = useState(false);
   const [restoreStickies, setRestoreStickies] = useState(true);
   const [closeBehavior, setCloseBehavior] = useState<'ask' | 'tray' | 'quit'>('ask');
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.2.0');
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingNow, setUpdatingNow] = useState(false);
+  const [updatePercent, setUpdatePercent] = useState<number>(0);
+  const [availableUpdate, setAvailableUpdate] = useState<{ latestVersion: string; downloadUrl: string } | null>(null);
 
   // Alt+Space 快记浮窗自由样式调试状态
   const [captureStyle, setCaptureStyle] = useState<QuickCaptureStyleConfig>(() => loadCaptureStyle());
@@ -197,6 +200,26 @@ export const SettingsView: React.FC = () => {
         if (st.appVersion) setAppVersion(st.appVersion);
       })
       .catch(() => {});
+
+    const unsubProgress = (
+      window as unknown as {
+        nubDesktop?: {
+          onUpdateProgress?: (
+            cb: (p: { phase: string; percent?: number; message?: string }) => void
+          ) => () => void;
+        };
+      }
+    ).nubDesktop?.onUpdateProgress?.((p) => {
+      if (typeof p.percent === 'number') setUpdatePercent(p.percent);
+      if (p.message) setUpdateMsg(p.message);
+      if (p.phase === 'error' || p.phase === 'up-to-date') {
+        setUpdatingNow(false);
+      }
+    });
+
+    return () => {
+      unsubProgress?.();
+    };
   }, []);
 
   const backupFileRef = useRef<HTMLInputElement>(null);
@@ -325,20 +348,14 @@ export const SettingsView: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <div>
                     <h2 className="text-base font-semibold">
-                      {connection.mode === 'server' ? '已连接自建同步服务器' : '本机离线模式'}
+                      {connection.mode === 'server' ? '已连接同步服务器' : '本机离线模式'}
                     </h2>
-                    <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-                      {connection.mode === 'server'
-                        ? `${connection.url} · ${connection.connected ? 'WebSocket 实时同步在线' : '断线离线缓存中'}`
-                        : '数据保存在本机浏览器 IndexedDB 中，零延迟离线可用。'}
-                    </p>
+                    {connection.mode === 'server' && (
+                      <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                        {connection.url} · {connection.connected ? '在线' : '离线'}
+                      </p>
+                    )}
                   </div>
-                  <span
-                    className="text-xs px-2.5 py-1 rounded-full font-medium"
-                    style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
-                  >
-                    可靠
-                  </span>
                 </div>
 
                 <div className="flex flex-wrap gap-2">
@@ -470,12 +487,7 @@ export const SettingsView: React.FC = () => {
           {tab === 'log' && (
             <div className="nub-card nub-glass-card p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-semibold">改动记录（保留 90 天）</h2>
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-                    每次写操作、AI 整理与 Agent 改动均留痕，支持按字段安全撤销（充当无感回收站）。
-                  </p>
-                </div>
+                <h2 className="text-base font-semibold">改动记录</h2>
                 <div className="flex p-0.5 rounded-xl text-xs" style={{ background: 'var(--surface-container)' }}>
                   <button
                     type="button"
@@ -537,7 +549,7 @@ export const SettingsView: React.FC = () => {
             <div className="nub-card nub-glass-card p-5 space-y-6">
               <div>
                 <div className="text-xs font-semibold mb-3" style={{ color: 'var(--on-surface-variant)' }}>
-                  主题风格（完整材质、字体与圆角联动）
+                  主题风格
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {(
@@ -605,7 +617,7 @@ export const SettingsView: React.FC = () => {
               </div>
 
               <div className="pt-3 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
-                <div className="text-sm font-medium">主题色（HCT 动态色阶引擎）</div>
+                <div className="text-sm font-medium">主题色</div>
                 <div className="flex items-center flex-wrap gap-2.5">
                   {ACCENT_PRESETS.map((ac) => {
                     const active = (prefs.accent ?? 'emerald') === ac.id;
@@ -808,7 +820,7 @@ export const SettingsView: React.FC = () => {
               <div className="divide-y" style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 45%, transparent)' }}>
                 {allTags.length === 0 ? (
                   <p className="py-8 text-center text-sm" style={{ color: 'var(--on-surface-variant)' }}>
-                    暂无标签。在快速添加栏输入 #标签 或在上方新建。
+                    暂无标签
                   </p>
                 ) : (
                   allTags.map((tg) => {
@@ -913,9 +925,6 @@ export const SettingsView: React.FC = () => {
           {/* ==================== 6. 默认提醒 ==================== */}
           {tab === 'reminders' && (
             <div className="nub-card nub-glass-card p-5 space-y-4 text-sm">
-              <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>
-                新事项设定截止时间时自动附带以下默认提醒规则：
-              </p>
               <div className="flex items-center justify-between">
                 <span>有具体时间的事项默认提醒</span>
                 <select
@@ -968,10 +977,7 @@ export const SettingsView: React.FC = () => {
             <div className="space-y-4">
               <div className="nub-card nub-glass-card p-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-base font-semibold">内置功能模块（8 项）</h2>
-                  <span className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>
-                    按需开启，关闭后界面入口自动收起
-                  </span>
+                  <h2 className="text-base font-semibold">内置功能模块</h2>
                 </div>
                 <div className="divide-y" style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 45%, transparent)' }}>
                   {BUILTIN_PLUGINS.map((bp) => {
@@ -999,12 +1005,7 @@ export const SettingsView: React.FC = () => {
 
               <div className="nub-card nub-glass-card p-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-base font-semibold">第三方沙箱插件</h2>
-                    <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-                      在独立 iframe 沙箱中运行，仅经受控 postMessage 读写数据。
-                    </p>
-                  </div>
+                  <h2 className="text-base font-semibold">第三方插件</h2>
                   <button
                     type="button"
                     onClick={handleInstallDemoPomodoro}
@@ -1253,12 +1254,7 @@ export const SettingsView: React.FC = () => {
           {/* ==================== 9. 隐私锁 ==================== */}
           {tab === 'lock' && (
             <div className="nub-card nub-glass-card p-5 space-y-4">
-              <div>
-                <h2 className="text-base font-semibold">屏幕隐私锁（PIN 保护）</h2>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-                  离开电脑时防止旁人窥见事项列表；PIN 与恢复码均以 SHA-256 哈希保存于本机。
-                </p>
-              </div>
+              <h2 className="text-base font-semibold">屏幕隐私锁</h2>
 
               {lockConfig.enabled ? (
                 <div className="space-y-3">
@@ -1344,11 +1340,8 @@ export const SettingsView: React.FC = () => {
             <div className="nub-card nub-glass-card p-5 space-y-4">
               <div className="flex items-center gap-2 font-semibold text-base">
                 <Bot size={18} style={{ color: 'var(--primary)' }} />
-                <span>Agent 接入（CLI 命令行 & MCP 协议）</span>
+                <span>Agent 接入</span>
               </div>
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                Nub 将 AI Agent 视为一等用户。启动 <code className="px-1 py-0.5 rounded bg-[var(--surface-container)]">@nub/server</code> 后，Claude Code、Codex 或任意脚本均可通过统一的 18+ 工具接口批量编排依赖计划，所有改动实时推送至界面且可一键撤销。
-              </p>
 
               <div className="space-y-2">
                 <div className="text-xs font-semibold">1. 命令行快捷示例</div>
@@ -1387,12 +1380,7 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                 }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-bold">Alt + Space 独立搜索框实时预览</div>
-                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      在 Windows 客户端全局按 Alt + Space 只呼出此独立透明搜索框，不连带主窗口背景
-                    </div>
-                  </div>
+                  <div className="text-sm font-bold">Alt + Space 搜索框预览</div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -1613,12 +1601,7 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                 </div>
 
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="text-xs font-semibold">开机自动启动 Nub</div>
-                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      登录 Windows 时自动启动并在后台就绪，配合 Alt+Space 随时速记
-                    </div>
-                  </div>
+                  <div className="text-xs font-semibold">开机自动启动 Nub</div>
                   <input
                     type="checkbox"
                     disabled={!desktopBridgeReady}
@@ -1633,7 +1616,7 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                       const res = await bridge?.setAutoLaunch?.(next);
                       if (res?.ok) {
                         setAutoLaunch(next);
-                        showToast({ message: next ? '已开启 Windows 开机自启动' : '已关闭开机自启动' });
+                        showToast({ message: next ? '已开启开机自启动' : '已关闭开机自启动' });
                       }
                     }}
                     className="w-4 h-4 accent-[var(--primary)] cursor-pointer disabled:opacity-40"
@@ -1641,12 +1624,7 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                 </label>
 
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="text-xs font-semibold">重启自动恢复上次打开的桌面便签</div>
-                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      记忆每块 3A 桌面便签的位置、透明度与贴边隐藏状态，下次启动自动还原
-                    </div>
-                  </div>
+                  <div className="text-xs font-semibold">重启自动恢复桌面便签</div>
                   <input
                     type="checkbox"
                     disabled={!desktopBridgeReady}
@@ -1661,21 +1639,16 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                       const res = await bridge?.setRestoreStickies?.(next);
                       if (res?.ok) {
                         setRestoreStickies(next);
-                        showToast({ message: next ? '已开启启动自动恢复桌面便签' : '已关闭自动恢复桌面便签' });
+                        showToast({ message: next ? '已开启自动恢复桌面便签' : '已关闭自动恢复桌面便签' });
                       }
                     }}
                     className="w-4 h-4 accent-[var(--primary)] cursor-pointer disabled:opacity-40"
                   />
                 </label>
 
-                {/* 点击关闭按钮 × 的默认行为（首次询问 / 隐藏到托盘 / 直接退出） */}
+                {/* 点击关闭按钮 × 的默认行为 */}
                 <div className="flex items-center justify-between gap-3 flex-wrap pt-1 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
-                  <div>
-                    <div className="text-xs font-semibold">点击主窗口关闭按钮（×）时</div>
-                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      默认首次关闭时弹出询问，可随时在此改为直接隐藏至系统托盘或直接退出
-                    </div>
-                  </div>
+                  <div className="text-xs font-semibold">点击主窗口关闭按钮（×）时</div>
                   <div className="flex p-0.5 rounded-xl text-xs" style={{ background: 'var(--surface-container)' }}>
                     {(
                       [
@@ -1697,7 +1670,7 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                           const res = await bridge?.setCloseBehavior?.(val);
                           if (res?.ok) {
                             setCloseBehavior(val);
-                            showToast({ message: `关闭按钮策略已设为「${label}」` });
+                            showToast({ message: `已设为「${label}」` });
                           }
                         }}
                         className="px-2.5 py-1 rounded-lg font-medium cursor-pointer disabled:opacity-40"
@@ -1713,14 +1686,14 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                   </div>
                 </div>
 
-                <div className="pt-1 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={checkingUpdate}
-                    onClick={async () => {
-                      setCheckingUpdate(true);
-                      setUpdateMsg(null);
-                      try {
+                {/* 一键检查并自动下载覆盖安装替换新版本 */}
+                <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-auto-update-btn="true"
+                      disabled={checkingUpdate || updatingNow}
+                      onClick={async () => {
                         const bridge = (
                           window as unknown as {
                             nubDesktop?: {
@@ -1731,34 +1704,94 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                                 downloadUrl?: string;
                                 error?: string;
                               }>;
+                              downloadAndInstallUpdate?: (opts?: {
+                                downloadUrl?: string;
+                                latestVersion?: string;
+                              }) => Promise<{ ok: boolean; upToDate?: boolean; error?: string; message?: string }>;
                             };
                           }
                         ).nubDesktop;
-                        if (bridge?.checkForUpdates) {
-                          const r = await bridge.checkForUpdates();
-                          if (r.error) setUpdateMsg(r.error);
-                          else if (r.hasUpdate && r.downloadUrl) {
-                            setUpdateMsg(`发现新版本 v${r.latestVersion}！`);
-                            window.open(r.downloadUrl, '_blank');
-                          } else {
-                            setUpdateMsg(`当前已是最新版本（v${r.currentVersion}）`);
-                          }
-                        } else {
+
+                        if (!bridge?.downloadAndInstallUpdate) {
                           window.open('https://github.com/15819913214/Nub/releases/latest', '_blank');
-                          setUpdateMsg('已打开 GitHub Releases 最新版本发布页');
+                          return;
                         }
-                      } finally {
-                        setCheckingUpdate(false);
-                      }
-                    }}
-                    className="nub-btn-glass text-xs h-8 px-3.5 font-medium"
-                  >
-                    {checkingUpdate ? '正在检查更新…' : '检查客户端更新'}
-                  </button>
-                  {updateMsg && (
-                    <span className="text-xs" style={{ color: 'var(--primary)' }}>
-                      {updateMsg}
-                    </span>
+
+                        // 若已检测到新版本，点击直接下载并自动安装替换；否则先检测，有新版本立即自动开始下载安装！
+                        if (availableUpdate) {
+                          setUpdatingNow(true);
+                          setUpdatePercent(0);
+                          setUpdateMsg(`正在下载 v${availableUpdate.latestVersion}…`);
+                          const res = await bridge.downloadAndInstallUpdate(availableUpdate);
+                          if (!res.ok) {
+                            setUpdatingNow(false);
+                            setUpdateMsg(res.error || '更新失败');
+                          } else if (res.message) {
+                            setUpdatingNow(false);
+                            setUpdateMsg(res.message);
+                          }
+                          return;
+                        }
+
+                        setCheckingUpdate(true);
+                        setUpdateMsg(null);
+                        try {
+                          const r = await bridge.checkForUpdates?.();
+                          if (!r) return;
+                          if (r.error) {
+                            setUpdateMsg(r.error);
+                          } else if (r.hasUpdate && r.downloadUrl && r.latestVersion) {
+                            setAvailableUpdate({ latestVersion: r.latestVersion, downloadUrl: r.downloadUrl });
+                            setCheckingUpdate(false);
+                            setUpdatingNow(true);
+                            setUpdatePercent(0);
+                            setUpdateMsg(`发现 v${r.latestVersion}，正在自动下载并安装替换…`);
+                            const instRes = await bridge.downloadAndInstallUpdate({
+                              downloadUrl: r.downloadUrl,
+                              latestVersion: r.latestVersion,
+                            });
+                            if (!instRes.ok) {
+                              setUpdatingNow(false);
+                              setUpdateMsg(instRes.error || '自动更新失败');
+                            } else if (instRes.message) {
+                              setUpdatingNow(false);
+                              setUpdateMsg(instRes.message);
+                            }
+                          } else {
+                            setUpdateMsg(`已是最新版本 v${r.currentVersion}`);
+                          }
+                        } finally {
+                          setCheckingUpdate(false);
+                        }
+                      }}
+                      className="nub-btn-prism text-xs h-8 px-4 font-medium disabled:opacity-50"
+                    >
+                      {updatingNow
+                        ? `正在更新 (${updatePercent}%)`
+                        : checkingUpdate
+                          ? '正在检查…'
+                          : availableUpdate
+                            ? `更新版本 v${availableUpdate.latestVersion}`
+                            : '更新版本'}
+                    </button>
+
+                    {updateMsg && (
+                      <span className="text-xs" style={{ color: 'var(--primary)' }}>
+                        {updateMsg}
+                      </span>
+                    )}
+                  </div>
+
+                  {updatingNow && (
+                    <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: 'var(--surface-container)' }}>
+                      <div
+                        className="h-full transition-all duration-200"
+                        style={{
+                          width: `${Math.max(4, updatePercent)}%`,
+                          background: 'var(--primary)',
+                        }}
+                      />
+                    </div>
                   )}
                 </div>
               </div>
@@ -1770,10 +1803,7 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                     v{appVersion}
                   </span>
                 </div>
-                <p className="text-xs leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-                  理清先后，专注当下。Nub 是以有向无环图（DAG）先后依赖关系为核心的本地优先待办与项目协作软件，融合 Windows 桌面 3A 任务便签、Graphif 自由关系图、多模态 AI 拆解与已完成 AI 报告导出。
-                </p>
-                <div className="pt-2 flex flex-wrap gap-2">
+                <div className="pt-1 flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1782,13 +1812,13 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                     }}
                     className="nub-btn-prism text-xs h-9 px-4"
                   >
-                    重新观看新手引导教程
+                    新手引导
                   </button>
                   <a
                     href={window.location.hostname.endsWith('github.io') ? '#/' : '/'}
                     className="nub-btn-glass text-xs font-medium h-9 px-4"
                   >
-                    访问 Nub 产品介绍页 →
+                    产品官网
                   </a>
                 </div>
               </div>

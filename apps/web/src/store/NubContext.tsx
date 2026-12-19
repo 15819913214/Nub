@@ -331,26 +331,58 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   snapshotRef.current = snapshot;
 
   const bcRef = useRef<BroadcastChannel | null>(null);
+  const windowTabIdRef = useRef<string>(newId());
+  const stickyNotesRef = useRef<StickyNoteItem[]>(stickyNotes);
+  stickyNotesRef.current = stickyNotes;
+  const lastStickiesRawRef = useRef<string>(
+    (() => {
+      try {
+        return localStorage.getItem('nub_sticky_notes') || '[]';
+      } catch {
+        return '[]';
+      }
+    })()
+  );
+
+  /** 同步写入并广播桌面便签状态（带 senderId 与序列化内容指纹，彻底杜绝多窗口 BroadcastChannel 乒乓死循环卡死！） */
+  const commitStickyNotes = useCallback((updater: StickyNoteItem[] | ((prev: StickyNoteItem[]) => StickyNoteItem[])) => {
+    const prev = stickyNotesRef.current;
+    const next = typeof updater === 'function' ? updater(prev) : updater;
+    stickyNotesRef.current = next;
+    setStickyNotes(next);
+    try {
+      const serialized = JSON.stringify(next);
+      if (serialized !== lastStickiesRawRef.current) {
+        lastStickiesRawRef.current = serialized;
+        localStorage.setItem('nub_sticky_notes', serialized);
+        bcRef.current?.postMessage({ type: 'stickies-updated', sender: windowTabIdRef.current });
+      }
+    } catch {
+      // 忽略
+    }
+    return next;
+  }, []);
 
   // 持久化本机快照到 IndexedDB，并向所有 Windows 独立桌面便签/日历窗广播同步
   const persistLocal = useCallback(async (snap: NubSnapshot) => {
     try {
       const db = await getDb();
       await db.put('kv', snap, SNAP_KEY);
-      bcRef.current?.postMessage({ type: 'snapshot-updated' });
+      bcRef.current?.postMessage({ type: 'snapshot-updated', sender: windowTabIdRef.current });
     } catch {
       // 降级忽略
     }
   }, []);
 
-  // 跨窗口 BroadcastChannel 实时双向同步（独立 Windows 桌面便签窗与主界面毫秒级同步）
+  // 跨窗口 BroadcastChannel 实时双向同步（严格过滤自身 sender 与相同快照，零风暴卡顿）
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     const ch = new BroadcastChannel('nub-desktop-sync');
     bcRef.current = ch;
     ch.onmessage = async (ev) => {
-      const msg = ev.data as { type?: string };
-      if (msg?.type === 'snapshot-updated') {
+      const msg = ev.data as { type?: string; sender?: string };
+      if (!msg || msg.sender === windowTabIdRef.current) return;
+      if (msg.type === 'snapshot-updated') {
         try {
           const db = await getDb();
           const latest = (await db.get('kv', SNAP_KEY)) as NubSnapshot | undefined;
@@ -358,10 +390,15 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch {
           // 忽略
         }
-      } else if (msg?.type === 'stickies-updated') {
+      } else if (msg.type === 'stickies-updated') {
         try {
           const raw = localStorage.getItem('nub_sticky_notes');
-          if (raw) setStickyNotes(JSON.parse(raw) as StickyNoteItem[]);
+          if (raw && raw !== lastStickiesRawRef.current) {
+            lastStickiesRawRef.current = raw;
+            const parsed = JSON.parse(raw) as StickyNoteItem[];
+            stickyNotesRef.current = parsed;
+            setStickyNotes(parsed);
+          }
         } catch {
           // 忽略
         }
@@ -865,22 +902,13 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [snapshot.plugins]
   );
 
-  // 持久化桌面便签布局并跨窗口广播
-  useEffect(() => {
-    try {
-      localStorage.setItem('nub_sticky_notes', JSON.stringify(stickyNotes));
-      bcRef.current?.postMessage({ type: 'stickies-updated' });
-    } catch {
-      // 忽略
-    }
-  }, [stickyNotes]);
-
   const openNativeDesktopWidget = useCallback(
     (noteId: string, overrideOpts?: { width?: number; height?: number; title?: string }) => {
-      const targetNote = stickyNotes.find((n) => n.id === noteId);
+      const currentList = stickyNotesRef.current;
+      const targetNote = currentList.find((n) => n.id === noteId);
       const w = Math.round(overrideOpts?.width ?? targetNote?.width ?? 336);
       const h = Math.round(overrideOpts?.height ?? targetNote?.height ?? 268);
-      const idxOffset = (stickyNotes.length % 5) * 34;
+      const idxOffset = (currentList.length % 5) * 34;
       const left = Math.max(40, (window.screen?.availWidth ?? 1440) - w - 28 - idxOffset);
       const top = 76 + idxOffset;
       const widgetUrl = window.location.hostname.endsWith('github.io')
@@ -908,10 +936,7 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           y: top,
           title: overrideOpts?.title ?? targetNote?.title,
         });
-        showToast({
-          message: '已在 Windows 桌面创建原生置顶便签',
-          subMessage: '可拖至屏幕边缘自动隐藏，两块便签拖到一起自动合并',
-        });
+        showToast({ message: '已在桌面创建便签' });
         return;
       }
 
@@ -923,18 +948,15 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       if (win) {
         win.focus();
-        showToast({
-          message: '已在桌面打开独立 3A 任务便签窗口',
-          subMessage: '安装 Windows .exe 客户端后支持无边框透明、贴屏边自动隐藏与拖拽合并',
-        });
+        showToast({ message: '已打开桌面便签窗口' });
       } else {
         showToast({
-          message: '浏览器拦截了桌面便签独立窗口，请允许弹窗或使用 Nub Windows 客户端',
+          message: '浏览器拦截了弹窗，请允许弹窗或使用客户端',
           error: true,
         });
       }
     },
-    [stickyNotes, showToast]
+    [showToast]
   );
 
   const pinToSticky = useCallback(
@@ -947,35 +969,55 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       openDesktopWindow?: boolean;
     }): string => {
       const targetId = opts.targetId ?? null;
-      let resolvedId = newId();
       const isCal = opts.kind === 'calendar';
-      const w = isCal ? 378 : 336;
-      const h = isCal ? 390 : 268;
+      const calMode: CalendarWidgetMode | undefined = isCal ? opts.calendarMode ?? 'day' : undefined;
+      const w = isCal ? 390 : 344;
+      const h = isCal ? 410 : 272;
 
-      setStickyNotes((prev) => {
-        // 查找是否已存在于某个独立便签或合并标签组中
-        const existingHost = prev.find((n) => {
-          const tabs =
-            n.tabs && n.tabs.length > 0
-              ? n.tabs
-              : [{ id: n.id, kind: n.kind, targetId: n.targetId, title: n.title, calendarMode: n.calendarMode }];
-          return tabs.some(
-            (tb) => tb.kind === opts.kind && tb.targetId === targetId && (opts.kind !== 'calendar' || tb.calendarMode === opts.calendarMode)
-          );
-        });
-        const maxZ = prev.reduce((m, n) => Math.max(m, n.zIndex), 60);
-        if (existingHost) {
-          resolvedId = existingHost.id;
-          const tabs = existingHost.tabs && existingHost.tabs.length > 0 ? existingHost.tabs : [];
-          const hitTab = tabs.find((tb) => tb.kind === opts.kind && tb.targetId === targetId);
-          return prev.map((n) =>
-            n.id === existingHost.id
-              ? { ...n, collapsed: false, activeTabId: hitTab?.id ?? n.activeTabId, zIndex: maxZ + 1 }
-              : n
-          );
+      // 先从 localStorage 同步读取最新列表，避免多窗或竞态导致旧缓存覆盖
+      let latestList = stickyNotesRef.current;
+      try {
+        const raw = localStorage.getItem('nub_sticky_notes');
+        if (raw) {
+          const parsed = JSON.parse(raw) as StickyNoteItem[];
+          if (Array.isArray(parsed)) latestList = parsed;
         }
+      } catch {
+        // 忽略
+      }
 
-        const offset = prev.length * 28;
+      // 查找是否已存在于某个独立便签或合并标签组中
+      const existingHost = latestList.find((n) => {
+        const tabs =
+          n.tabs && n.tabs.length > 0
+            ? n.tabs
+            : [{ id: n.id, kind: n.kind, targetId: n.targetId, title: n.title, calendarMode: n.calendarMode }];
+        return tabs.some(
+          (tb) =>
+            tb.kind === opts.kind &&
+            (isCal ? true : tb.targetId === targetId) &&
+            (!isCal || (tb.calendarMode ?? 'day') === calMode)
+        );
+      });
+
+      const maxZ = latestList.reduce((m, n) => Math.max(m, n.zIndex), 60);
+      let resolvedId: string;
+
+      if (existingHost) {
+        resolvedId = existingHost.id;
+        const tabs = existingHost.tabs && existingHost.tabs.length > 0 ? existingHost.tabs : [];
+        const hitTab = tabs.find(
+          (tb) => tb.kind === opts.kind && (isCal ? (tb.calendarMode ?? 'day') === calMode : tb.targetId === targetId)
+        );
+        const nextList = latestList.map((n) =>
+          n.id === existingHost.id
+            ? { ...n, collapsed: false, activeTabId: hitTab?.id ?? n.activeTabId, zIndex: maxZ + 1 }
+            : n
+        );
+        commitStickyNotes(nextList);
+      } else {
+        resolvedId = newId();
+        const offset = latestList.length * 28;
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const tabId = newId();
         const firstTab: StickyTab = {
@@ -984,7 +1026,7 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           targetId,
           title: opts.title,
           accent: opts.accent,
-          calendarMode: opts.calendarMode,
+          calendarMode: calMode,
         };
         const item: StickyNoteItem = {
           id: resolvedId,
@@ -994,7 +1036,7 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           tabs: [firstTab],
           activeTabId: tabId,
           expandedQueue: false,
-          calendarMode: opts.calendarMode,
+          calendarMode: calMode,
           x: Math.max(24, vw - w - offset),
           y: Math.min(360, 72 + offset),
           width: w,
@@ -1005,31 +1047,21 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           accent: opts.accent,
           zIndex: maxZ + 1,
         };
-        const nextList = [...prev, item];
-        try {
-          // 立即同步写入 localStorage，确保新开的独立桌面窗口首帧即可读到该便签
-          localStorage.setItem('nub_sticky_notes', JSON.stringify(nextList));
-          bcRef.current?.postMessage({ type: 'stickies-updated' });
-        } catch {
-          // 忽略
-        }
-        return nextList;
-      });
+        commitStickyNotes([...latestList, item]);
+      }
 
-      // 始终打开真正的独立 Windows 桌面便签窗口（不再局限在主软件页面内）
-      window.setTimeout(() => {
-        openNativeDesktopWidget(resolvedId, { width: w, height: h, title: opts.title });
-      }, 45);
+      // 同步落盘完成后直接打开独立桌面窗口（彻底消除 45ms 竞态与日历便签打不开问题）
+      openNativeDesktopWidget(resolvedId, { width: w, height: h, title: opts.title });
       return resolvedId;
     },
-    [openNativeDesktopWidget]
+    [commitStickyNotes, openNativeDesktopWidget]
   );
 
   /** 将一个便签方块拖拽合并到另一个便签方块中（形成多标头 3A 任务便签组） */
   const mergeStickyNotes = useCallback(
     (sourceId: string, targetId: string) => {
       if (sourceId === targetId) return;
-      setStickyNotes((prev) => {
+      commitStickyNotes((prev) => {
         const src = prev.find((n) => n.id === sourceId);
         const dst = prev.find((n) => n.id === targetId);
         if (!src || !dst) return prev;
@@ -1063,78 +1095,62 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : n
           );
       });
-      showToast({ message: '已合并为多标签任务便签组', subMessage: '鼠标划过顶部清单标头即可秒切内容' });
+      showToast({ message: '已合并便签组' });
     },
-    [showToast]
+    [commitStickyNotes, showToast]
   );
 
   /** 将合并便签组中的某个清单标头拆分为独立便签，并立即弹出新桌面窗 */
   const splitStickyTab = useCallback(
     (noteId: string, tabId: string) => {
-      let detachedId = '';
-      let detachedTitle = '';
-      let detachedW = 336;
-      let detachedH = 268;
-      setStickyNotes((prev) => {
-        const host = prev.find((n) => n.id === noteId);
-        if (!host || !host.tabs || host.tabs.length <= 1) return prev;
-        const targetTab = host.tabs.find((t) => t.id === tabId);
-        if (!targetTab) return prev;
-        const remain = host.tabs.filter((t) => t.id !== tabId);
-        const maxZ = prev.reduce((m, n) => Math.max(m, n.zIndex), 60);
-        detachedId = newId();
-        detachedTitle = targetTab.title;
-        detachedW = targetTab.kind === 'calendar' ? 378 : 336;
-        detachedH = targetTab.kind === 'calendar' ? 390 : 268;
-        const detached: StickyNoteItem = {
-          id: detachedId,
-          kind: targetTab.kind,
-          targetId: targetTab.targetId,
-          title: targetTab.title,
-          tabs: [targetTab],
-          activeTabId: targetTab.id,
-          expandedQueue: false,
-          calendarMode: targetTab.calendarMode,
-          x: Math.max(24, host.x - 36),
-          y: host.y + 42,
-          width: detachedW,
-          height: detachedH,
-          dockedEdge: null,
-          collapsed: false,
-          opacity: host.opacity,
-          accent: targetTab.accent,
-          zIndex: maxZ + 1,
-        };
-        const nextList = [
-          ...prev.map((n) =>
-            n.id === noteId
-              ? {
-                  ...n,
-                  kind: remain[0].kind,
-                  targetId: remain[0].targetId,
-                  title: remain[0].title,
-                  tabs: remain,
-                  activeTabId: n.activeTabId === tabId ? remain[0].id : n.activeTabId,
-                }
-              : n
-          ),
-          detached,
-        ];
-        try {
-          localStorage.setItem('nub_sticky_notes', JSON.stringify(nextList));
-          bcRef.current?.postMessage({ type: 'stickies-updated' });
-        } catch {
-          // 忽略
-        }
-        return nextList;
-      });
-      if (detachedId) {
-        window.setTimeout(() => {
-          openNativeDesktopWidget(detachedId, { width: detachedW, height: detachedH, title: detachedTitle });
-        }, 50);
-      }
+      const prev = stickyNotesRef.current;
+      const host = prev.find((n) => n.id === noteId);
+      if (!host || !host.tabs || host.tabs.length <= 1) return;
+      const targetTab = host.tabs.find((t) => t.id === tabId);
+      if (!targetTab) return;
+      const remain = host.tabs.filter((t) => t.id !== tabId);
+      const maxZ = prev.reduce((m, n) => Math.max(m, n.zIndex), 60);
+      const detachedId = newId();
+      const detachedW = targetTab.kind === 'calendar' ? 390 : 344;
+      const detachedH = targetTab.kind === 'calendar' ? 410 : 272;
+      const detached: StickyNoteItem = {
+        id: detachedId,
+        kind: targetTab.kind,
+        targetId: targetTab.targetId,
+        title: targetTab.title,
+        tabs: [targetTab],
+        activeTabId: targetTab.id,
+        expandedQueue: false,
+        calendarMode: targetTab.calendarMode,
+        x: Math.max(24, host.x - 36),
+        y: host.y + 42,
+        width: detachedW,
+        height: detachedH,
+        dockedEdge: null,
+        collapsed: false,
+        opacity: host.opacity,
+        accent: targetTab.accent,
+        zIndex: maxZ + 1,
+      };
+      const nextList = [
+        ...prev.map((n) =>
+          n.id === noteId
+            ? {
+                ...n,
+                kind: remain[0].kind,
+                targetId: remain[0].targetId,
+                title: remain[0].title,
+                tabs: remain,
+                activeTabId: n.activeTabId === tabId ? remain[0].id : n.activeTabId,
+              }
+            : n
+        ),
+        detached,
+      ];
+      commitStickyNotes(nextList);
+      openNativeDesktopWidget(detachedId, { width: detachedW, height: detachedH, title: targetTab.title });
     },
-    [openNativeDesktopWidget]
+    [commitStickyNotes, openNativeDesktopWidget]
   );
 
   // 监听 Electron 主进程触发的「两块 Windows 桌面便签窗口重叠合并」事件
@@ -1152,56 +1168,68 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [mergeStickyNotes]);
 
-  const updateStickyNote = useCallback((id: string, patch: Partial<StickyNoteItem>) => {
-    setStickyNotes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch } : n)));
-  }, []);
+  const updateStickyNote = useCallback(
+    (id: string, patch: Partial<StickyNoteItem>) => {
+      commitStickyNotes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch } : n)));
+    },
+    [commitStickyNotes]
+  );
 
-  const removeStickyNote = useCallback((id: string) => {
-    setStickyNotes((prev) => prev.filter((n) => n.id !== id));
-  }, []);
+  const removeStickyNote = useCallback(
+    (id: string) => {
+      commitStickyNotes((prev) => prev.filter((n) => n.id !== id));
+    },
+    [commitStickyNotes]
+  );
 
-  const bringStickyToFront = useCallback((id: string) => {
-    setStickyNotes((prev) => {
-      const maxZ = prev.reduce((m, n) => Math.max(m, n.zIndex), 60);
-      return prev.map((n) => (n.id === id ? { ...n, zIndex: maxZ + 1 } : n));
-    });
-  }, []);
+  const bringStickyToFront = useCallback(
+    (id: string) => {
+      commitStickyNotes((prev) => {
+        const maxZ = prev.reduce((m, n) => Math.max(m, n.zIndex), 60);
+        return prev.map((n) => (n.id === id ? { ...n, zIndex: maxZ + 1 } : n));
+      });
+    },
+    [commitStickyNotes]
+  );
 
-  const alignStickyNotes = useCallback((mode: 'tile-right' | 'tile-left' | 'cascade') => {
-    setStickyNotes((prev) => {
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 820;
-      const gap = 12;
-      const w = 300;
-      let cursorY = 64;
-      return prev.map((n, idx) => {
-        if (mode === 'cascade') {
+  const alignStickyNotes = useCallback(
+    (mode: 'tile-right' | 'tile-left' | 'cascade') => {
+      commitStickyNotes((prev) => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 820;
+        const gap = 12;
+        const w = 300;
+        let cursorY = 64;
+        return prev.map((n, idx) => {
+          if (mode === 'cascade') {
+            return {
+              ...n,
+              dockedEdge: null,
+              collapsed: false,
+              x: Math.max(24, vw - w - 36 - idx * 28),
+              y: 72 + idx * 34,
+              width: w,
+              zIndex: 61 + idx,
+            };
+          }
+          const h = Math.min(n.height, Math.max(200, Math.floor((vh - 100 - gap * (prev.length - 1)) / Math.max(1, prev.length))));
+          const y = cursorY;
+          cursorY += h + gap;
           return {
             ...n,
             dockedEdge: null,
             collapsed: false,
-            x: Math.max(24, vw - w - 36 - idx * 28),
-            y: 72 + idx * 34,
+            x: mode === 'tile-right' ? Math.max(20, vw - w - 18) : 18,
+            y,
             width: w,
+            height: h,
             zIndex: 61 + idx,
           };
-        }
-        const h = Math.min(n.height, Math.max(200, Math.floor((vh - 100 - gap * (prev.length - 1)) / Math.max(1, prev.length))));
-        const y = cursorY;
-        cursorY += h + gap;
-        return {
-          ...n,
-          dockedEdge: null,
-          collapsed: false,
-          x: mode === 'tile-right' ? Math.max(20, vw - w - 18) : 18,
-          y,
-          width: w,
-          height: h,
-          zIndex: 61 + idx,
-        };
+        });
       });
-    });
-  }, []);
+    },
+    [commitStickyNotes]
+  );
 
   // 全局监听 Alt + Space 快速呼出极简添加浮窗（Electron 客户端下交由独立透明搜索窗处理，绝不拉起主背景）
   useEffect(() => {

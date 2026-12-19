@@ -29,13 +29,9 @@ export const SearchView: React.FC = () => {
         )}
       </div>
 
-      {!searchQuery.trim() ? (
+      {!searchQuery.trim() ? null : hits.length === 0 ? (
         <div className="py-16 text-center text-sm" style={{ color: 'var(--on-surface-variant)' }}>
-          输入关键词开始搜索，可结合 <code className="px-1.5 py-0.5 rounded bg-[var(--surface-container)]">#标签</code> 精确筛选。
-        </div>
-      ) : hits.length === 0 ? (
-        <div className="py-16 text-center text-sm" style={{ color: 'var(--on-surface-variant)' }}>
-          未找到与“{searchQuery}”匹配的事项。
+          无匹配结果
         </div>
       ) : (
         <div className="space-y-2">

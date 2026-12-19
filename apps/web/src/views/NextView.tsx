@@ -183,9 +183,6 @@ export const NextView: React.FC = () => {
               >
                 {todayFormatted}
               </span>
-              <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--primary)' }}>
-                {tasks.length} 项当下可做
-              </span>
             </div>
             <h1 className="text-[32px] font-extrabold leading-none tracking-[-0.03em]">待办清单</h1>
           </div>
@@ -248,9 +245,7 @@ export const NextView: React.FC = () => {
       {groups.length === 0 ? (
         <div className="py-16 text-center space-y-3">
           <p className="text-sm" style={{ color: 'var(--on-surface-variant)' }}>
-            {activeFilterCount > 0
-              ? '暂无符合当前筛选的可做事项。'
-              : '暂无可做事项。可在上方输入添加，或在文件夹中解除前置依赖。'}
+            {activeFilterCount > 0 ? '无匹配事项' : '暂无待办'}
           </p>
           {activeFilterCount > 0 && (
             <button

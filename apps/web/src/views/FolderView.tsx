@@ -784,7 +784,7 @@ export const FolderView: React.FC = () => {
       {!batchMode && (
         <QuickAddBar
           defaultFolderId={activeFolderId}
-          placeholder={`添加到“${folder ? folder.name : '根目录'}”（支持自然语言时间与 #标签）`}
+          placeholder={`添加到「${folder ? folder.name : '根目录'}」`}
         />
       )}
 
@@ -798,17 +798,12 @@ export const FolderView: React.FC = () => {
       {/* 待办事项列表（全新直观流程阶梯 + 悬停聚焦关系胶囊，取代晦涩旧地铁轨） */}
       {pendingTasks.length === 0 && childFolders.length === 0 ? (
         <div className="py-16 text-center text-sm" style={{ color: 'var(--on-surface-variant)' }}>
-          此文件夹暂无待办事项。可在上方输入添加，或点击右上角“关系图”自由编排依赖。
+          暂无事项
         </div>
       ) : pendingTasks.length > 0 ? (
         <div className="space-y-4">
-          {/* 存在依赖关系时，展示直观的流程工具微条 */}
           {flowInfo.hasAnyDep && (
-            <div className="flex items-center justify-between gap-2 px-1">
-              <div className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--on-surface-variant)' }}>
-                <GitBranch size={13} style={{ color: 'var(--primary)' }} />
-                <span>悬停事项可高亮其前后置依赖，点击标签快速跳转</span>
-              </div>
+            <div className="flex items-center justify-end gap-1.5 px-1">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"

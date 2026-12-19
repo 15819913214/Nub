@@ -909,19 +909,6 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
         </div>
       </div>
 
-      {/* 极简操作微提示条（三合一全直达） */}
-      <div
-        className="px-4 md:px-6 py-1.5 text-[11px] flex items-center justify-between gap-2"
-        style={{ background: 'color-mix(in srgb, var(--surface-low) 75%, transparent)', color: 'var(--on-surface-variant)' }}
-      >
-        <span>
-          ✦ 左键自由拖节点 / 双击空白建节点 / 双击改名 · 拖节点圆点直接连线 · 按住右键（或 Alt）划过连线瞬间切断
-        </span>
-        <span className="tabular-nums shrink-0">
-          {nodes.length} 节点 · {edges.length} 连线
-        </span>
-      </div>
-
       {/* 无限画布主体 */}
       <div
         ref={wrapperRef}

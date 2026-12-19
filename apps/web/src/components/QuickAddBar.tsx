@@ -415,8 +415,8 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
             }}
             placeholder={
               aiMode
-                ? '交给 AI 添加事项（随手输入一段话，自动拆解依赖与时间）'
-                : placeholder ?? '添加事项（试试：明天 15:00 评审方案 #核心 @产品发布）'
+                ? '输入内容，由 AI 拆解添加'
+                : placeholder ?? '添加事项'
             }
             className="flex-1 bg-transparent px-3 py-2 text-[15px] outline-none placeholder:text-[var(--on-surface-variant)]/65"
           />

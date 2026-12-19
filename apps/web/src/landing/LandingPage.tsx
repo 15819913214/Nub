@@ -43,7 +43,7 @@ const PALETTES = [
 ] as const;
 
 const GITHUB_RELEASES_WIN_EXE =
-  'https://github.com/15819913214/Nub/releases/download/v1.1.0/Nub-Setup-1.1.0.exe';
+  'https://github.com/15819913214/Nub/releases/download/v1.2.0/Nub-Setup-1.2.0.exe';
 const GITHUB_RELEASES_PAGE = 'https://github.com/15819913214/Nub/releases/latest';
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onEnterApp }) => {

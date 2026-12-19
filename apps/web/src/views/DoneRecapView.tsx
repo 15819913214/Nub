@@ -231,9 +231,6 @@ export const DoneRecapView: React.FC = () => {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h1 className="text-[30px] font-extrabold tracking-tight leading-tight">已完成</h1>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
-            自由勾选多项已完成事项，一键让 AI 生成日报、周报、月报或年度报告并导出
-          </p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -532,7 +529,7 @@ export const DoneRecapView: React.FC = () => {
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
-                    自定义提示词（可选，不填也能直接生成）
+                    自定义提示词（可选）
                   </span>
                   <span style={{ color: 'var(--outline)' }}>例如：面向部门主管汇报、突出量化结果、附下周计划</span>
                 </div>

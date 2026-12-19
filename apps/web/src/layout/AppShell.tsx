@@ -446,7 +446,7 @@ export const AppShell: React.FC = () => {
                 <div data-tour="sidebar-folders" className="space-y-0.5">
                   <div className="flex items-center justify-between px-3 py-1">
                     <span className="text-[11px] font-semibold tracking-wide" style={{ color: 'var(--on-surface-variant)' }}>
-                      文件夹 · 右键钉桌面
+                      文件夹
                     </span>
                     <button
                       type="button"
@@ -837,9 +837,6 @@ export const AppShell: React.FC = () => {
                 <X size={15} />
               </button>
             </div>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-              请选择点击关闭按钮时的默认动作（后续可随时在「设置 → 关于 Nub」中更改）：
-            </p>
             <div className="space-y-2.5">
               <button
                 type="button"
@@ -854,13 +851,7 @@ export const AppShell: React.FC = () => {
                   <span className="text-sm font-bold" style={{ color: 'var(--primary)' }}>
                     隐藏到任务栏托盘（推荐）
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}>
-                    后台常驻
-                  </span>
                 </div>
-                <p className="text-[11.5px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
-                  保留 Windows 桌面 3A 便签与全局 Alt+Space 独立快记，双击右下角托盘图标秒回主窗口
-                </p>
               </button>
 
               <button
@@ -873,9 +864,6 @@ export const AppShell: React.FC = () => {
                 }}
               >
                 <div className="text-sm font-semibold">直接退出软件</div>
-                <p className="text-[11.5px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
-                  保存当前所有待办与便签状态后，完全关闭 Nub 程序
-                </p>
               </button>
             </div>
 
@@ -886,7 +874,7 @@ export const AppShell: React.FC = () => {
                 onChange={(e) => setCloseRemember(e.target.checked)}
                 className="w-3.5 h-3.5 accent-[var(--primary)] cursor-pointer"
               />
-              <span>记住我的选择，下次点击关闭按钮不再询问</span>
+              <span>记住我的选择</span>
             </label>
           </div>
         </div>

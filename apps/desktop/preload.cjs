@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld('nubDesktop', {
   startStickyDrag: (noteId) => ipcRenderer.send('nub:sticky-drag-start', { noteId }),
   moveStickyDrag: (noteId) => ipcRenderer.send('nub:sticky-drag-move', { noteId }),
   endStickyDrag: (noteId) => ipcRenderer.send('nub:sticky-drag-end', { noteId }),
+  startStickyResize: (noteId, edge) => ipcRenderer.send('nub:sticky-resize-start', { noteId, edge }),
+  moveStickyResize: (noteId) => ipcRenderer.send('nub:sticky-resize-move', { noteId }),
+  endStickyResize: (noteId) => ipcRenderer.send('nub:sticky-resize-end', { noteId }),
   setStickyAutoDock: (noteId, enabled) => ipcRenderer.send('nub:sticky-auto-dock', { noteId, enabled: Boolean(enabled) }),
   setStickyHoverMode: (noteId, mode) => ipcRenderer.send('nub:sticky-hover-mode', { noteId, mode }),
   dockStickyWindow: (noteId, edge) => ipcRenderer.send('nub:dock-sticky', { noteId, edge }),
@@ -60,4 +63,10 @@ contextBridge.exposeInMainWorld('nubDesktop', {
   setRestoreStickies: (enabled) => ipcRenderer.invoke('nub:set-restore-stickies', Boolean(enabled)),
   setCloseBehavior: (behavior) => ipcRenderer.invoke('nub:set-close-behavior', behavior),
   checkForUpdates: () => ipcRenderer.invoke('nub:check-updates'),
+  downloadAndInstallUpdate: (opts) => ipcRenderer.invoke('nub:download-and-install-update', opts),
+  onUpdateProgress: (cb) => {
+    const handler = (_ev, payload) => cb(payload);
+    ipcRenderer.on('nub:update-progress', handler);
+    return () => ipcRenderer.removeListener('nub:update-progress', handler);
+  },
 });

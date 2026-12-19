@@ -663,16 +663,8 @@ export const QuickCaptureSpotlight: React.FC<{ standalone?: boolean }> = ({ stan
             </div>
           </div>
 
-          {/* 极简底部状态微提示 */}
-          <div className="flex items-center justify-between px-1.5 pt-1 text-[11px]" style={{ color: presetTheme.muted }}>
-            <span>
-              {aiEnabled
-                ? activeAiConfig
-                  ? `✦ ${activeAiConfig.name}（${activeAiConfig.model}）已就绪`
-                  : '✦ 尚未配置 AI 密钥'
-                : 'Shift+Enter 换行 · Ctrl+V 贴图/文件 · Alt+Space / Esc 隐藏'}
-            </span>
-            {aiEnabled && !activeAiConfig && !standalone && (
+          {aiEnabled && !activeAiConfig && !standalone && (
+            <div className="flex items-center justify-end px-1.5 pt-1 text-[11px]">
               <button
                 type="button"
                 onClick={() => {
@@ -684,8 +676,8 @@ export const QuickCaptureSpotlight: React.FC<{ standalone?: boolean }> = ({ stan
               >
                 去设置填写 API Key
               </button>
-            )}
-          </div>
+            </div>
+          )}
 
           {errorMsg && (
             <div

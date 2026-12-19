@@ -1,11 +1,6 @@
 /**
  * 3A 游戏任务追踪 HUD 核心内容体 + 桌面微缩日历组件
- * 共用于：应用内悬浮便签 & 真正脱离主界面的 Windows 独立桌面窗（/widget/sticky/:id）
- * 特性：
- * - 3A RPG 任务追踪美学（◆ 菱形主线标记、流光进度条、目标达成切换动效）
- * - 默认只显示当前正在进行的唯一主线任务，完成当前项自动无缝跳转到下一项
- * - 支持手动下拉展开查看完整任务队列顺序与锁定状态
- * - 支持渲染日历 5 视图（单日时间轴 / 7日时间轴 / 周 / 月 / 年热力图）桌面小组件
+ * 清爽极简版：仅展示核心任务/日历内容与必要交互，无任何冗余状态说明文字
  */
 import React, { useMemo, useState } from 'react';
 import {
@@ -15,7 +10,6 @@ import {
   ChevronUp,
   Clock,
   Lock,
-  Sparkles,
 } from 'lucide-react';
 import { getDayCalendarInfo, isoWeekday, shiftDate, type Task } from '@nub/core';
 import { useNub, type CalendarWidgetMode, type StickyTab } from '../store/NubContext';
@@ -50,9 +44,8 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
   onTaskSelect,
 }) => {
   const { board, snapshot, mutate } = useNub();
-  const [justCompletedTitle, setJustCompletedTitle] = useState<string | null>(null);
+  const [, setCompletingPulse] = useState<string | null>(null);
 
-  // 计算该清单的全部有序任务（未完成优先按可执行度+拓扑排序，后接已完成计数）
   const questData = useMemo(() => {
     if (tab.kind === 'calendar') return null;
 
@@ -72,7 +65,6 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
     const doneCount = scopeAll.filter((t) => t.done_at !== null).length;
     const pendingRaw = scopeAll.filter((t) => t.done_at === null && !t.dropped);
 
-    // 将立即可做（ready）排在前面，受前置阻塞（waiting）按顺序排在后面，确保 3A 主线永远指向当下可执行任务
     const readyList = sortTasksSmart(pendingRaw.filter((t) => board.status(t) === 'ready'));
     const blockedList = sortTasksSmart(pendingRaw.filter((t) => board.status(t) !== 'ready'));
     const orderedQueue = [...readyList, ...blockedList];
@@ -87,13 +79,11 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
   }, [tab, snapshot.tasks, board]);
 
   const handleCompleteCurrent = async (task: Task) => {
-    setJustCompletedTitle(task.title);
-    await mutate([{ op: 'task.update', id: task.id, done: true }], {
-      toastMessage: `◆ 目标达成：「${task.title}」`,
-    });
+    setCompletingPulse(task.id);
+    await mutate([{ op: 'task.update', id: task.id, done: true }], { silent: true });
     window.setTimeout(() => {
-      setJustCompletedTitle((cur) => (cur === task.title ? null : cur));
-    }, 1150);
+      setCompletingPulse((cur) => (cur === task.id ? null : cur));
+    }, 600);
   };
 
   // ==================== 分支 A：桌面微缩日历（月/周/年/单日时间轴/7日时间轴） ====================
@@ -117,15 +107,15 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
     return (
       <div className="flex flex-col h-full text-slate-100 select-none">
         {/* 模式快速切换胶囊 */}
-        <div className="flex items-center justify-between gap-1 px-3 py-2 border-b border-white/10">
+        <div className="flex items-center justify-between gap-1 px-3 py-2 border-b border-white/10 shrink-0">
           <div className="flex items-center gap-1 text-[10.5px]">
             {(
               [
-                ['day', '单日轴'],
+                ['day', '日'],
                 ['week', '周'],
                 ['month', '月'],
                 ['year', '年'],
-                ['timeline', '7日轴'],
+                ['timeline', '7日'],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -146,18 +136,10 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto nub-scroll p-3 space-y-2">
-          {/* 单日时间轴紧凑预览 */}
           {mode === 'day' && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-amber-300/90">
-                <span className="inline-flex items-center gap-1 font-semibold">
-                  <Clock size={12} />
-                  今日日程轴（按重要度排序）
-                </span>
-                <span>{todayTasks.length} 项</span>
-              </div>
               {todayTasks.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">今日暂无定时事项</div>
+                <div className="py-8 text-center text-xs text-slate-400">暂无事项</div>
               ) : (
                 todayTasks.map((t) => (
                   <div
@@ -182,7 +164,6 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
             </div>
           )}
 
-          {/* 周视图 / 7日轴 */}
           {(mode === 'week' || mode === 'timeline') && (
             <div className="space-y-1.5">
               {weekDays.map((d) => {
@@ -221,7 +202,6 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
             </div>
           )}
 
-          {/* 月视图 */}
           {mode === 'month' && (
             <div className="space-y-2">
               <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
@@ -257,7 +237,6 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
             </div>
           )}
 
-          {/* 年视图热力概览 */}
           {mode === 'year' && (
             <div className="grid grid-cols-3 gap-2">
               {Array.from({ length: 12 }, (_, idx) => {
@@ -273,7 +252,7 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
                     }}
                   >
                     <div className="text-[11px] font-bold">{idx + 1} 月</div>
-                    <div className="text-[10px] text-amber-300/90 mt-0.5 tabular-nums">{cnt} 项事项</div>
+                    <div className="text-[10px] text-amber-300/90 mt-0.5 tabular-nums">{cnt}</div>
                   </div>
                 );
               })}
@@ -284,61 +263,39 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
     );
   }
 
-  // ==================== 分支 B：3A 游戏任务追踪 HUD（仅显示当前主线 + 自动跳转 + 可下拉全队列） ====================
+  // ==================== 分支 B：极简任务追踪本体（无冗余状态文案） ====================
   if (!questData) return null;
   const { total, doneCount, pendingCount, currentTask, orderedQueue } = questData;
   const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
 
   return (
     <div className="flex flex-col h-full text-slate-100 select-none">
-      {/* 进度与目标计数细条 */}
-      <div className="px-3.5 pt-2.5 pb-1.5 flex items-center justify-between text-[10.5px] tracking-wider uppercase">
-        <span className="inline-flex items-center gap-1.5 font-bold text-amber-300">
-          <span className="inline-block w-2 h-2 rotate-45 bg-amber-400 shadow-[0_0_8px_#f5c451]" />
-          当前追踪任务
-        </span>
-        <span className="font-mono text-slate-300 tabular-nums">
-          已完成 {doneCount} / {Math.max(total, 1)}
-        </span>
-      </div>
-
-      {/* 3A 锐利发光进度细轨 */}
-      <div className="mx-3.5 h-[3px] rounded-full bg-white/10 overflow-hidden">
+      {/* 极细 2px 进度微光轨 */}
+      <div className="h-[2px] w-full bg-white/8 overflow-hidden shrink-0">
         <div
           className="h-full transition-all duration-500"
           style={{
             width: `${pct}%`,
             background: 'linear-gradient(90deg, #f5c451, #7cebc0)',
-            boxShadow: '0 0 10px rgba(245, 196, 81, 0.7)',
           }}
         />
       </div>
 
-      {/* 目标达成即时动效横幅 */}
-      {justCompletedTitle && (
-        <div className="mx-3.5 mt-2.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11px] font-semibold flex items-center gap-1.5 nub-animate-in">
-          <Sparkles size={12} />
-          <span className="truncate">目标达成！已切换下一主线任务</span>
-        </div>
-      )}
-
       {/* 当前唯一主线任务聚焦区 */}
-      <div className="p-3.5 flex-1 overflow-y-auto nub-scroll space-y-3">
+      <div className="p-3 flex-1 overflow-y-auto nub-scroll space-y-2.5">
         {currentTask ? (
           <div
             className="relative p-3 rounded-xl border transition-all"
             style={{
               background: 'linear-gradient(135deg, rgba(245, 196, 81, 0.12), rgba(255, 255, 255, 0.04))',
               borderColor: 'rgba(245, 196, 81, 0.36)',
-              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12)',
             }}
           >
             <div className="flex items-start gap-2.5">
-              {/* 3A 菱形任务勾选框 */}
               <button
                 type="button"
                 onClick={() => handleCompleteCurrent(currentTask)}
-                title="完成当前任务，自动跳转下一个任务"
                 className="mt-0.5 w-5 h-5 rounded-[5px] rotate-45 border-2 border-amber-300 flex items-center justify-center shrink-0 cursor-pointer hover:bg-amber-400/25 transition-all active:scale-90"
               >
                 <Check size={11} strokeWidth={3} className="-rotate-45 opacity-0 hover:opacity-100 text-amber-200" />
@@ -351,33 +308,31 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
                 <div className="text-[14px] font-bold leading-snug text-white">
                   {currentTask.title}
                 </div>
-                <div className="flex items-center flex-wrap gap-2 mt-1.5 text-[11px] text-slate-300/90">
-                  {currentTask.due?.date && (
-                    <span className="inline-flex items-center gap-1 tabular-nums text-amber-200/95">
-                      <Clock size={11} />
-                      {currentTask.due.date === board.today ? '今天' : currentTask.due.date.slice(5)}
-                      {currentTask.due.from?.time ? ` ${currentTask.due.from.time}-${currentTask.due.time}` : currentTask.due.time ? ` ${currentTask.due.time}` : ''}
-                    </span>
-                  )}
-                  {currentTask.priority === 'high' && (
-                    <span className="px-1.5 py-0.2 rounded bg-rose-500/25 text-rose-200 text-[10px] font-semibold">
-                      高重要
-                    </span>
-                  )}
-                  {board.unlockedIfDone(currentTask.id).length > 0 && (
-                    <span className="text-[10.5px] text-emerald-300">
-                      完成后解锁 +{board.unlockedIfDone(currentTask.id).length} 步
-                    </span>
-                  )}
-                </div>
+                {(currentTask.due?.date || currentTask.priority === 'high') && (
+                  <div className="flex items-center flex-wrap gap-2 mt-1.5 text-[11px] text-slate-300/90">
+                    {currentTask.due?.date && (
+                      <span className="inline-flex items-center gap-1 tabular-nums text-amber-200/95">
+                        <Clock size={11} />
+                        {currentTask.due.date === board.today ? '今天' : currentTask.due.date.slice(5)}
+                        {currentTask.due.from?.time
+                          ? ` ${currentTask.due.from.time}-${currentTask.due.time}`
+                          : currentTask.due.time
+                            ? ` ${currentTask.due.time}`
+                            : ''}
+                      </span>
+                    )}
+                    {currentTask.priority === 'high' && (
+                      <span className="px-1.5 py-0.2 rounded bg-rose-500/25 text-rose-200 text-[10px] font-semibold">
+                        重要
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
         ) : (
-          <div className="py-6 text-center space-y-1.5">
-            <div className="text-amber-300 text-sm font-bold">◆ 全部主线任务已清空</div>
-            <div className="text-xs text-slate-400">这个清单里的所有事项都已顺利完成！</div>
-          </div>
+          <div className="py-6 text-center text-xs text-slate-400">暂无待办</div>
         )}
 
         {/* 手动下拉展开查看完整任务队列顺序 */}
@@ -388,7 +343,7 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
               onClick={onToggleExpand}
               className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 bg-white/5 hover:bg-white/10 cursor-pointer transition-colors"
             >
-              <span>{expandedQueue ? '收起全部任务顺序' : `下拉查看全部任务顺序（共 ${pendingCount} 项）`}</span>
+              <span>{expandedQueue ? '收起全部任务' : `展开全部任务 (${pendingCount})`}</span>
               {expandedQueue ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
 
@@ -400,26 +355,34 @@ export const QuestHudBody: React.FC<QuestHudBodyProps> = ({
                   return (
                     <div
                       key={t.id}
-                      onClick={() => onTaskSelect?.(t.id)}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors hover:bg-white/10"
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors hover:bg-white/8"
                       style={{
                         background: isCurrent ? 'rgba(245, 196, 81, 0.14)' : 'rgba(255, 255, 255, 0.03)',
-                        opacity: isWaiting ? 0.6 : 1,
+                        opacity: isWaiting ? 0.62 : 1,
                       }}
                     >
-                      <span className="font-mono text-[10px] w-4 text-center text-amber-300/90 shrink-0">
-                        {isCurrent ? '◆' : `${idx + 1}.`}
+                      <span className="text-[10px] font-mono w-4 text-center text-amber-300/80 shrink-0">
+                        {idx + 1}
                       </span>
-                      <span className="truncate flex-1">{t.title}</span>
                       {isWaiting ? (
-                        <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 shrink-0">
-                          <Lock size={9.5} />
-                          待解锁
-                        </span>
-                      ) : isCurrent ? (
-                        <span className="text-[10px] text-amber-300 font-semibold shrink-0">进行中</span>
+                        <Lock size={11} className="text-slate-400 shrink-0" />
                       ) : (
-                        <span className="text-[10px] text-emerald-300/80 shrink-0">下一步</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCompleteCurrent(t)}
+                          className="w-3.5 h-3.5 rounded-sm border border-amber-300/80 shrink-0 cursor-pointer hover:bg-amber-400/20"
+                        />
+                      )}
+                      <span
+                        onClick={() => onTaskSelect?.(t.id)}
+                        className="truncate flex-1 cursor-pointer"
+                      >
+                        {t.title}
+                      </span>
+                      {t.due?.time && (
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0 tabular-nums">
+                          {t.due.time}
+                        </span>
                       )}
                     </div>
                   );
