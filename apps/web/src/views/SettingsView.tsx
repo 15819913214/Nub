@@ -1,0 +1,1506 @@
+/**
+ * 10 大设置子页完整实现
+ * 1. 本机与同步  2. 改动记录(90天/仅已删除/任意撤销)  3. 外观(4套主题缩略卡/明暗/HCT 9色/玻璃调节)
+ * 4. 列表和添加  5. 标签(分组/配色/月历标记/倒数日/重命名合并)  6. 提醒  7. 插件(8大内置+沙箱插件安装)
+ * 8. AI 整理(多配置/测试/用量/AI说明)  9. 隐私锁 & Agent 接入(CLI/MCP)  10. 关于
+ */
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell, Bot, Check, Cloud, Download, HardDrive, History, Info, Lock,
+  Palette, Plus, Puzzle, RotateCcw, Server, SlidersHorizontal, Sparkles,
+  Tag, Terminal, Trash2, Upload,
+} from 'lucide-react';
+import {
+  ACCENT_PRESETS,
+  BUILTIN_PLUGINS,
+  FOLDER_COLORS,
+  HOLIDAY_REGIONS,
+  newId,
+  type AiConfig,
+  type ColorScheme,
+  type ThemeKind,
+} from '@nub/core';
+import { sha256Hex, useNub } from '../store/NubContext';
+import { WEB_AI_PRESETS, testBrowserAiConfig } from '../services/aiClient';
+import { resolveFolderHex } from '../theme/engine';
+
+type SettingsTab =
+  | 'storage'
+  | 'log'
+  | 'appearance'
+  | 'lists'
+  | 'tags'
+  | 'reminders'
+  | 'plugins'
+  | 'ai'
+  | 'lock'
+  | 'agent'
+  | 'about';
+
+const POMODORO_SANDBOX_HTML = `
+<div style="max-width:420px;margin:16px auto;text-align:center;font-family:system-ui,sans-serif">
+  <h2 style="margin:0 0 8px">番茄专注插件（沙箱运行示例）</h2>
+  <p style="font-size:13px;color:#5c5c60;margin:0 0 20px">通过安全 postMessage 与 Nub 主体通信，读取当前可做事项并打上番茄小标签。</p>
+  <div id="clock" style="font-size:56px;font-weight:700;font-variant-numeric:tabular-nums;margin:16px 0;color:#1B6B51">25:00</div>
+  <div style="display:flex;gap:10px;justify-content:center;margin-bottom:20px">
+    <button id="toggle" style="padding:10px 24px;border-radius:999px;border:0;background:#1B6B51;color:#fff;font-weight:600;cursor:pointer">开始专注</button>
+    <button id="reset" style="padding:10px 20px;border-radius:999px;border:1px solid #ccc;background:transparent;cursor:pointer">重置</button>
+  </div>
+  <div id="tasks" style="text-align:left;font-size:13px"></div>
+</div>
+<script>
+  let sec = 1500, timer = null;
+  const clock = document.getElementById('clock');
+  const toggle = document.getElementById('toggle');
+  const render = () => {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    clock.textContent = m + ':' + s;
+  };
+  toggle.onclick = () => {
+    if (timer) { clearInterval(timer); timer = null; toggle.textContent = '继续专注'; return; }
+    toggle.textContent = '暂停';
+    timer = setInterval(() => {
+      sec--; render();
+      if (sec <= 0) { clearInterval(timer); timer = null; window.nt.ui.toast('🍅 本轮 25 分钟番茄专注已完成！'); sec = 1500; render(); toggle.textContent = '开始专注'; }
+    }, 1000);
+  };
+  document.getElementById('reset').onclick = () => { clearInterval(timer); timer = null; sec = 1500; render(); toggle.textContent = '开始专注'; };
+  window.nt.data().then((d) => {
+    const list = (d.tasks || []).filter(t => !t.done_at).slice(0, 5);
+    const box = document.getElementById('tasks');
+    box.innerHTML = '<div style="font-weight:600;margin-bottom:8px">点击为事项添加 🍅 专注徽标：</div>' + list.map(t =>
+      '<button data-id="' + t.id + '" style="display:block;width:100%;text-align:left;padding:8px 12px;margin:4px 0;border-radius:10px;border:1px solid #ddd;background:#fff;cursor:pointer">#' + t.number + ' ' + t.title + '</button>'
+    ).join('');
+    box.querySelectorAll('button').forEach(btn => {
+      btn.onclick = () => {
+        window.nt.badges.set(btn.dataset.id, { text: '🍅 专注中', color: 'primary', place: 'title' });
+        window.nt.ui.toast('已为该事项贴上 🍅 专注小标签');
+      };
+    });
+  });
+</script>`;
+
+export const SettingsView: React.FC = () => {
+  const {
+    snapshot,
+    mutate,
+    undo,
+    exportBackup,
+    importBackup,
+    resetToDemo,
+    clearAllLocal,
+    connection,
+    connectServer,
+    disconnectServer,
+    aiConfigs,
+    saveAiConfigs,
+    aiUsage,
+    lockConfig,
+    setLockConfig,
+    lockNow,
+    showToast,
+    setActivePluginPage,
+    setActiveView,
+    setOnboardingOpen,
+  } = useNub();
+
+  const [tab, setTab] = useState<SettingsTab>('appearance');
+  const [logOnlyDeleted, setLogOnlyDeleted] = useState(false);
+
+  // 连接服务器表单状态
+  const [srvUrl, setSrvUrl] = useState(connection.url || 'http://127.0.0.1:3456');
+  const [srvUser, setSrvUser] = useState('');
+  const [srvPass, setSrvPass] = useState('');
+  const [srvSetupCode, setSrvSetupCode] = useState('');
+  const [srvConnecting, setSrvConnecting] = useState(false);
+
+  // 标签管理状态
+  const [newTagName, setNewTagName] = useState('');
+  const [editingTag, setEditingTag] = useState<string | null>(null);
+  const [renameTagDraft, setRenameTagDraft] = useState('');
+
+  // AI 配置编辑状态
+  const [aiDraft, setAiDraft] = useState<AiConfig>({
+    id: newId(),
+    name: WEB_AI_PRESETS.zhipu.name,
+    provider: 'zhipu',
+    base_url: WEB_AI_PRESETS.zhipu.base_url,
+    model: WEB_AI_PRESETS.zhipu.model,
+    api_key: '',
+    thinking: 'off',
+    vision: true,
+    format: 'chat',
+    active: true,
+    updated_at: Date.now(),
+  });
+  const [aiTesting, setAiTesting] = useState(false);
+
+  // 隐私锁设置状态
+  const [newPin, setNewPin] = useState('');
+  const [generatedRecovery, setGeneratedRecovery] = useState<string | null>(null);
+
+  // 原生 Windows 客户端设置状态（开机自启 / 自动恢复桌面便签 / 版本更新检查）
+  const [desktopBridgeReady, setDesktopBridgeReady] = useState(false);
+  const [autoLaunch, setAutoLaunch] = useState(false);
+  const [restoreStickies, setRestoreStickies] = useState(true);
+  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        nubDesktop?: {
+          isNative?: boolean;
+          getDesktopSettings?: () => Promise<{ autoLaunch: boolean; restoreStickies: boolean; appVersion: string }>;
+        };
+      }
+    ).nubDesktop;
+    if (!bridge?.isNative || !bridge.getDesktopSettings) return;
+    setDesktopBridgeReady(true);
+    bridge
+      .getDesktopSettings()
+      .then((st) => {
+        setAutoLaunch(Boolean(st.autoLaunch));
+        setRestoreStickies(st.restoreStickies !== false);
+        if (st.appVersion) setAppVersion(st.appVersion);
+      })
+      .catch(() => {});
+  }, []);
+
+  const backupFileRef = useRef<HTMLInputElement>(null);
+  const prefs = snapshot.prefs;
+
+  const updatePrefs = (patch: Partial<typeof prefs>) =>
+    mutate([{ op: 'prefs.set', prefs: patch }], { silent: true });
+
+  const allTags = useMemo(() => {
+    const map = new Map<string, { count: number }>();
+    for (const st of prefs.tag_styles ?? []) map.set(st.name, { count: 0 });
+    for (const t of snapshot.tasks) {
+      if (t.done_at !== null) continue;
+      for (const tg of t.tags ?? []) {
+        map.set(tg, { count: (map.get(tg)?.count ?? 0) + 1 });
+      }
+    }
+    return [...map.entries()].map(([name, meta]) => ({
+      name,
+      count: meta.count,
+      style: prefs.tag_styles?.find((s) => s.name === name),
+    }));
+  }, [prefs.tag_styles, snapshot.tasks]);
+
+  const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+    { id: 'storage', label: '本机与同步', icon: <HardDrive size={16} /> },
+    { id: 'log', label: '改动记录', icon: <History size={16} /> },
+    { id: 'appearance', label: '外观主题', icon: <Palette size={16} /> },
+    { id: 'lists', label: '列表和添加', icon: <SlidersHorizontal size={16} /> },
+    { id: 'tags', label: '标签管理', icon: <Tag size={16} /> },
+    { id: 'reminders', label: '默认提醒', icon: <Bell size={16} /> },
+    { id: 'plugins', label: '插件扩展', icon: <Puzzle size={16} /> },
+    { id: 'ai', label: 'AI 整理', icon: <Sparkles size={16} /> },
+    { id: 'lock', label: '隐私锁', icon: <Lock size={16} /> },
+    { id: 'agent', label: 'Agent 接入', icon: <Terminal size={16} /> },
+    { id: 'about', label: '关于 Nub', icon: <Info size={16} /> },
+  ];
+
+  const handleServerLogin = async (isSetup: boolean) => {
+    setSrvConnecting(true);
+    try {
+      const clean = srvUrl.replace(/\/+$/, '');
+      const path = isSetup ? '/api/v1/auth/setup' : '/api/v1/auth/login';
+      const res = await fetch(`${clean}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: srvUser,
+          password: srvPass,
+          display_name: srvUser,
+          code: srvSetupCode || undefined,
+          device: 'Nub Web',
+        }),
+      });
+      const data = (await res.json()) as { secret?: string; error?: string };
+      if (!res.ok || !data.secret) throw new Error(data.error || '连接失败');
+      await connectServer(clean, data.secret);
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : '连接失败', error: true });
+    } finally {
+      setSrvConnecting(false);
+    }
+  };
+
+  const handleInstallDemoPomodoro = async () => {
+    await mutate(
+      [
+        {
+          op: 'plugin.install',
+          record: {
+            id: 'community/nub-pomodoro',
+            enabled: true,
+            installed_at: Date.now(),
+            manifest: {
+              id: 'community/nub-pomodoro',
+              name: '番茄专注计时器',
+              description: '运行于 sandbox="allow-scripts" 沙箱内的官方演示插件，支持读取待办并打 🍅 徽标。',
+              version: '1.0.0',
+              permissions: ['read', 'badges'],
+              pages: [{ id: 'main', title: '番茄专注', file: 'index.html' }],
+              files: { 'index.html': POMODORO_SANDBOX_HTML },
+            },
+          },
+        },
+      ],
+      { toastMessage: '已安装沙箱插件“番茄专注计时器”' }
+    );
+  };
+
+  const filteredHistory = useMemo(() => {
+    if (!logOnlyDeleted) return snapshot.history;
+    return snapshot.history.filter((h) => h.effects.some((e) => e.action === 'delete'));
+  }, [snapshot.history, logOnlyDeleted]);
+
+  return (
+    <div className="max-w-[920px] mx-auto px-4 md:px-7 py-5">
+      <h1 className="text-[28px] font-bold mb-5">设置</h1>
+
+      <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-5 items-start">
+        {/* 设置左侧分类导航 */}
+        <nav className="nub-card nub-glass-card p-1.5 flex md:flex-col gap-0.5 overflow-x-auto nub-scroll">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium whitespace-nowrap cursor-pointer transition-colors hover:bg-[var(--hover-tint)]"
+              style={{
+                background: tab === item.id ? 'var(--secondary-container)' : 'transparent',
+                color: tab === item.id ? 'var(--on-secondary-container)' : 'var(--on-surface-variant)',
+              }}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        {/* 设置右侧内容区 */}
+        <div className="space-y-4 min-w-0">
+          {/* ==================== 1. 本机与同步 ==================== */}
+          {tab === 'storage' && (
+            <>
+              <div className="nub-card nub-glass-card p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-semibold">
+                      {connection.mode === 'server' ? '已连接自建同步服务器' : '本机离线模式'}
+                    </h2>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                      {connection.mode === 'server'
+                        ? `${connection.url} · ${connection.connected ? 'WebSocket 实时同步在线' : '断线离线缓存中'}`
+                        : '数据保存在本机浏览器 IndexedDB 中，零延迟离线可用。'}
+                    </p>
+                  </div>
+                  <span
+                    className="text-xs px-2.5 py-1 rounded-full font-medium"
+                    style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+                  >
+                    可靠
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={exportBackup}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+                    style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                  >
+                    <Download size={14} />
+                    导出完整备份 (.json)
+                  </button>
+                  <input
+                    ref={backupFileRef}
+                    type="file"
+                    accept=".json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        try {
+                          await importBackup(f);
+                        } catch (err) {
+                          showToast({ message: err instanceof Error ? err.message : '恢复失败', error: true });
+                        }
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => backupFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium cursor-pointer border hover:bg-[var(--hover-tint)]"
+                    style={{ borderColor: 'var(--outline-variant)' }}
+                  >
+                    <Upload size={14} />
+                    从备份恢复
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetToDemo}
+                    className="px-3.5 py-2 rounded-full text-xs cursor-pointer hover:bg-[var(--hover-tint)]"
+                    style={{ color: 'var(--on-surface-variant)' }}
+                  >
+                    重置示例数据
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearAllLocal}
+                    className="px-3.5 py-2 rounded-full text-xs cursor-pointer hover:bg-[var(--hover-tint)]"
+                    style={{ color: 'var(--error)' }}
+                  >
+                    清空全部数据
+                  </button>
+                </div>
+              </div>
+
+              <div className="nub-card nub-glass-card p-5 space-y-3">
+                <div className="flex items-center gap-2 font-semibold text-base">
+                  <Cloud size={17} style={{ color: 'var(--primary)' }} />
+                  <span>连接自建 Nub 同步服务器</span>
+                </div>
+                {connection.mode === 'server' ? (
+                  <button
+                    type="button"
+                    onClick={disconnectServer}
+                    className="px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+                    style={{ background: 'var(--error-container)', color: 'var(--error)' }}
+                  >
+                    断开并切回本机模式
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      value={srvUrl}
+                      onChange={(e) => setSrvUrl(e.target.value)}
+                      placeholder="服务器地址（如 http://127.0.0.1:3456）"
+                      className="sm:col-span-2 px-3 py-2 text-sm rounded-xl border outline-none"
+                      style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                    />
+                    <input
+                      value={srvUser}
+                      onChange={(e) => setSrvUser(e.target.value)}
+                      placeholder="用户名"
+                      className="px-3 py-2 text-sm rounded-xl border outline-none"
+                      style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                    />
+                    <input
+                      type="password"
+                      value={srvPass}
+                      onChange={(e) => setSrvPass(e.target.value)}
+                      placeholder="密码"
+                      className="px-3 py-2 text-sm rounded-xl border outline-none"
+                      style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                    />
+                    <input
+                      value={srvSetupCode}
+                      onChange={(e) => setSrvSetupCode(e.target.value)}
+                      placeholder="首次初始化设置码（登录已有账号留空）"
+                      className="sm:col-span-2 px-3 py-2 text-sm rounded-xl border outline-none"
+                      style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                    />
+                    <div className="sm:col-span-2 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={srvConnecting || !srvUser || !srvPass}
+                        onClick={() => handleServerLogin(false)}
+                        className="px-4 py-2 rounded-full text-xs font-medium cursor-pointer disabled:opacity-40"
+                        style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                      >
+                        登录连接
+                      </button>
+                      <button
+                        type="button"
+                        disabled={srvConnecting || !srvUser || !srvPass}
+                        onClick={() => handleServerLogin(true)}
+                        className="px-4 py-2 rounded-full text-xs font-medium cursor-pointer border disabled:opacity-40"
+                        style={{ borderColor: 'var(--outline-variant)' }}
+                      >
+                        初始化首个管理员
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* ==================== 2. 改动记录（90天历史与撤销） ==================== */}
+          {tab === 'log' && (
+            <div className="nub-card nub-glass-card p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-semibold">改动记录（保留 90 天）</h2>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                    每次写操作、AI 整理与 Agent 改动均留痕，支持按字段安全撤销（充当无感回收站）。
+                  </p>
+                </div>
+                <div className="flex p-0.5 rounded-xl text-xs" style={{ background: 'var(--surface-container)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setLogOnlyDeleted(false)}
+                    className="px-3 py-1 rounded-lg cursor-pointer"
+                    style={{ background: !logOnlyDeleted ? 'var(--seg-on)' : 'transparent' }}
+                  >
+                    全部
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLogOnlyDeleted(true)}
+                    className="px-3 py-1 rounded-lg cursor-pointer"
+                    style={{ background: logOnlyDeleted ? 'var(--seg-on)' : 'transparent' }}
+                  >
+                    已删除
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y" style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 45%, transparent)' }}>
+                {filteredHistory.length === 0 ? (
+                  <div className="py-10 text-center text-sm" style={{ color: 'var(--on-surface-variant)' }}>
+                    暂无改动记录。
+                  </div>
+                ) : (
+                  filteredHistory.slice(0, 60).map((batch) => (
+                    <div key={batch.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium truncate">
+                          <span className="font-mono text-xs mr-2" style={{ color: 'var(--outline)' }}>
+                            #{batch.seq}
+                          </span>
+                          {batch.summary}
+                        </div>
+                        <div className="text-xs mt-0.5 tabular-nums" style={{ color: 'var(--on-surface-variant)' }}>
+                          {new Date(batch.created_at).toLocaleString('zh-CN')}
+                          {batch.actor ? ` · 来源：${batch.actor}` : ' · 本机操作'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => undo(batch.seq)}
+                        className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-full hover:bg-[var(--hover-tint)] shrink-0 cursor-pointer"
+                        style={{ color: 'var(--primary)' }}
+                      >
+                        <RotateCcw size={13} />
+                        撤销
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 3. 外观（4套主题 + 明暗 + HCT 9色 + 玻璃） ==================== */}
+          {tab === 'appearance' && (
+            <div className="nub-card nub-glass-card p-5 space-y-6">
+              <div>
+                <div className="text-xs font-semibold mb-3" style={{ color: 'var(--on-surface-variant)' }}>
+                  主题风格（完整材质、字体与圆角联动）
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {(
+                    [
+                      { id: 'default', name: '默认', bg: '#F5FBF6', card: '#FFFFFF', desc: 'Material 3 + iOS' },
+                      { id: 'plain', name: '简洁', bg: '#FFFFFF', card: '#F7F7F7', desc: '中性纯粹通栏' },
+                      { id: 'paper', name: '纸张', bg: '#F2ECDF', card: '#FFFCF5', desc: '暖色纸纹与宋体' },
+                      { id: 'glass', name: '玻璃', bg: 'linear-gradient(135deg,#d2f3e6,#e4ecff)', card: 'rgba(255,255,255,0.68)', desc: '流体渐变毛玻璃' },
+                    ] as Array<{ id: ThemeKind; name: string; bg: string; card: string; desc: string }>
+                  ).map((th) => {
+                    const active = (prefs.theme ?? 'default') === th.id;
+                    return (
+                      <button
+                        key={th.id}
+                        type="button"
+                        onClick={() => updatePrefs({ theme: th.id })}
+                        className="text-left p-2.5 rounded-2xl border-2 transition-all cursor-pointer"
+                        style={{
+                          borderColor: active ? 'var(--primary)' : 'var(--outline-variant)',
+                        }}
+                      >
+                        <div className="h-20 rounded-xl p-2 flex flex-col justify-between mb-2" style={{ background: th.bg }}>
+                          <div className="h-9 rounded-lg p-1.5 space-y-1 shadow-xs" style={{ background: th.card }}>
+                            <div className="h-1.5 w-3/4 rounded bg-black/20" />
+                            <div className="h-1.5 w-1/2 rounded bg-black/12" />
+                          </div>
+                          <div className="h-2.5 w-12 rounded-full mx-auto bg-black/15" />
+                        </div>
+                        <div className="text-sm font-semibold" style={{ color: active ? 'var(--primary)' : 'var(--on-surface)' }}>
+                          {th.name}
+                        </div>
+                        <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                          {th.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-3 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
+                <span className="text-sm font-medium">明暗模式</span>
+                <div className="flex p-0.5 rounded-xl text-xs" style={{ background: 'var(--surface-container)' }}>
+                  {(
+                    [
+                      { id: 'system', label: '跟随系统' },
+                      { id: 'light', label: '浅色' },
+                      { id: 'dark', label: '深色' },
+                    ] as Array<{ id: ColorScheme; label: string }>
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => updatePrefs({ color_scheme: s.id })}
+                      className="px-3 py-1.5 rounded-lg font-medium cursor-pointer"
+                      style={{
+                        background: (prefs.color_scheme ?? 'system') === s.id ? 'var(--seg-on)' : 'transparent',
+                        boxShadow: (prefs.color_scheme ?? 'system') === s.id ? 'var(--shadow-1)' : undefined,
+                      }}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+                <div className="text-sm font-medium">主题色（HCT 动态色阶引擎）</div>
+                <div className="flex items-center flex-wrap gap-2.5">
+                  {ACCENT_PRESETS.map((ac) => {
+                    const active = (prefs.accent ?? 'emerald') === ac.id;
+                    return (
+                      <button
+                        key={ac.id}
+                        type="button"
+                        title={ac.name}
+                        onClick={() => updatePrefs({ accent: ac.id })}
+                        className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-transform hover:scale-110"
+                        style={{
+                          background: ac.hex,
+                          boxShadow: active ? '0 0 0 2px var(--group-bg), 0 0 0 4px var(--primary)' : undefined,
+                        }}
+                      >
+                        {active && <Check size={14} className="text-white" strokeWidth={2.5} />}
+                      </button>
+                    );
+                  })}
+                  <label
+                    title="自定义色相"
+                    className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer overflow-hidden"
+                    style={{
+                      background: prefs.accent?.startsWith('#')
+                        ? prefs.accent
+                        : 'conic-gradient(#f52027, #f1a201, #05b047, #03b5e4, #5e44e6, #f43d99, #f52027)',
+                    }}
+                  >
+                    <input
+                      type="color"
+                      value={prefs.accent?.startsWith('#') ? prefs.accent : '#1B6B51'}
+                      onChange={(e) => updatePrefs({ accent: e.target.value })}
+                      className="opacity-0 w-full h-full cursor-pointer"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {prefs.theme === 'glass' && (
+                <div className="pt-3 border-t space-y-3" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <div className="flex items-center justify-between text-sm">
+                    <span>玻璃模糊度（{prefs.glass_blur ?? 60}%）</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={prefs.glass_blur ?? 60}
+                      onChange={(e) => updatePrefs({ glass_blur: Number(e.target.value) })}
+                      className="w-40 accent-[var(--primary)]"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span>卡片不透明度（{prefs.glass_opacity ?? 56}%）</span>
+                    <input
+                      type="range"
+                      min={25}
+                      max={95}
+                      value={prefs.glass_opacity ?? 56}
+                      onChange={(e) => updatePrefs({ glass_opacity: Number(e.target.value) })}
+                      className="w-40 accent-[var(--primary)]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-3 border-t space-y-3 text-sm" style={{ borderColor: 'var(--outline-variant)' }}>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>事项使用所在文件夹的颜色</span>
+                  <input
+                    type="checkbox"
+                    checked={prefs.task_colors !== false}
+                    onChange={(e) => updatePrefs({ task_colors: e.target.checked })}
+                    className="accent-[var(--primary)] w-4 h-4"
+                  />
+                </label>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>列表中显示单行描述摘要</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(prefs.show_description)}
+                    onChange={(e) => updatePrefs({ show_description: e.target.checked })}
+                    className="accent-[var(--primary)] w-4 h-4"
+                  />
+                </label>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>所有事项截止显示为倒数日（需启用倒数日插件）</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(prefs.countdown_all)}
+                    onChange={(e) => updatePrefs({ countdown_all: e.target.checked })}
+                    className="accent-[var(--primary)] w-4 h-4"
+                  />
+                </label>
+                <div className="flex items-center justify-between">
+                  <span>一周的第一天</span>
+                  <select
+                    value={prefs.week_start ?? 'monday'}
+                    onChange={(e) => updatePrefs({ week_start: e.target.value as 'monday' | 'sunday' })}
+                    className="px-2.5 py-1 rounded-lg border text-xs"
+                    style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                  >
+                    <option value="monday">周一</option>
+                    <option value="sunday">周日</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>节假日地区</span>
+                  <select
+                    value={prefs.holiday_region ?? 'CN'}
+                    onChange={(e) => updatePrefs({ holiday_region: e.target.value })}
+                    className="px-2.5 py-1 rounded-lg border text-xs"
+                    style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                  >
+                    {HOLIDAY_REGIONS.map((r) => (
+                      <option key={r.code} value={r.code}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 4. 列表和添加 ==================== */}
+          {tab === 'lists' && (
+            <div className="nub-card nub-glass-card p-5 space-y-4 text-sm">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>勾选完成时播放提示音效</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.done_sound !== false}
+                  onChange={(e) => updatePrefs({ done_sound: e.target.checked })}
+                  className="accent-[var(--primary)] w-4 h-4"
+                />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>操作后显示底部撤销提示条</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.show_undo_toast !== false}
+                  onChange={(e) => updatePrefs({ show_undo_toast: e.target.checked })}
+                  className="accent-[var(--primary)] w-4 h-4"
+                />
+              </label>
+              <div className="flex items-center justify-between">
+                <span>新事项默认插入位置</span>
+                <select
+                  value={prefs.new_tasks ?? 'top'}
+                  onChange={(e) => updatePrefs({ new_tasks: e.target.value as 'top' | 'bottom' })}
+                  className="px-2.5 py-1 rounded-lg border text-xs"
+                  style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                >
+                  <option value="top">列表最前</option>
+                  <option value="bottom">列表最后</option>
+                </select>
+              </div>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>上传 JPEG 附件前自动压缩并清除位置 EXIF</span>
+                <input
+                  type="checkbox"
+                  checked={prefs.compress_images !== false}
+                  onChange={(e) => updatePrefs({ compress_images: e.target.checked })}
+                  className="accent-[var(--primary)] w-4 h-4"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* ==================== 5. 标签管理 ==================== */}
+          {tab === 'tags' && (
+            <div className="nub-card nub-glass-card p-5 space-y-4">
+              <div className="flex gap-2">
+                <input
+                  value={newTagName}
+                  onChange={(e) => setNewTagName(e.target.value)}
+                  placeholder="新建标签名称（不含 # 与空格）"
+                  className="flex-1 px-3 py-2 text-sm rounded-xl border outline-none"
+                  style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const name = newTagName.trim().replace(/^#/, '');
+                    if (!name) return;
+                    const cur = prefs.tag_styles ?? [];
+                    if (!cur.some((s) => s.name === name)) {
+                      await updatePrefs({ tag_styles: [...cur, { name }] });
+                    }
+                    setNewTagName('');
+                  }}
+                  className="inline-flex items-center gap-1 px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+                  style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                >
+                  <Plus size={14} />
+                  新建标签
+                </button>
+              </div>
+
+              <div className="divide-y" style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 45%, transparent)' }}>
+                {allTags.length === 0 ? (
+                  <p className="py-8 text-center text-sm" style={{ color: 'var(--on-surface-variant)' }}>
+                    暂无标签。在快速添加栏输入 #标签 或在上方新建。
+                  </p>
+                ) : (
+                  allTags.map((tg) => {
+                    const st = tg.style ?? { name: tg.name };
+                    const hex = resolveFolderHex(st.color);
+                    const saveTagStyle = (patch: Partial<typeof st>) => {
+                      const list = [...(prefs.tag_styles ?? [])];
+                      const idx = list.findIndex((s) => s.name === tg.name);
+                      if (idx >= 0) list[idx] = { ...list[idx], ...patch };
+                      else list.push({ name: tg.name, ...patch });
+                      updatePrefs({ tag_styles: list });
+                    };
+                    return (
+                      <div key={tg.name} className="py-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="w-3 h-3 rounded-full"
+                              style={{ background: hex ?? 'var(--outline)' }}
+                            />
+                            {editingTag === tg.name ? (
+                              <input
+                                autoFocus
+                                value={renameTagDraft}
+                                onChange={(e) => setRenameTagDraft(e.target.value)}
+                                onBlur={async () => {
+                                  setEditingTag(null);
+                                  if (renameTagDraft.trim() && renameTagDraft.trim() !== tg.name) {
+                                    await mutate([{ op: 'tag.rename', from: tg.name, to: renameTagDraft.trim() }]);
+                                  }
+                                }}
+                                onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+                                className="px-2 py-0.5 text-sm rounded border"
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingTag(tg.name);
+                                  setRenameTagDraft(tg.name);
+                                }}
+                                className="font-medium text-sm hover:underline cursor-pointer"
+                              >
+                                #{tg.name}
+                              </button>
+                            )}
+                            <span className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>
+                              {tg.count} 项待办
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-xs">
+                            <label className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(st.mark)}
+                                onChange={(e) => saveTagStyle({ mark: e.target.checked })}
+                                className="accent-[var(--primary)]"
+                              />
+                              月历标出
+                            </label>
+                            <label className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(st.countdown)}
+                                onChange={(e) => saveTagStyle({ countdown: e.target.checked })}
+                                className="accent-[var(--primary)]"
+                              />
+                              倒数日
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => mutate([{ op: 'tag.delete', name: tg.name }])}
+                              className="p-1 rounded hover:bg-[var(--hover-tint)] cursor-pointer"
+                              style={{ color: 'var(--error)' }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap pl-5">
+                          {FOLDER_COLORS.slice(0, 10).map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => saveTagStyle({ color: c.id })}
+                              className="w-4 h-4 rounded-full cursor-pointer"
+                              style={{
+                                background: c.hex,
+                                boxShadow: st.color === c.id ? '0 0 0 2px var(--group-bg), 0 0 0 3.5px var(--primary)' : undefined,
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 6. 默认提醒 ==================== */}
+          {tab === 'reminders' && (
+            <div className="nub-card nub-glass-card p-5 space-y-4 text-sm">
+              <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>
+                新事项设定截止时间时自动附带以下默认提醒规则：
+              </p>
+              <div className="flex items-center justify-between">
+                <span>有具体时间的事项默认提醒</span>
+                <select
+                  value={prefs.reminders?.timed?.[0]?.before ?? -1}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    updatePrefs({
+                      reminders: {
+                        timed: v >= 0 ? [{ before: v }] : [],
+                        dated: prefs.reminders?.dated ?? [],
+                      },
+                    });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border text-xs"
+                  style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                >
+                  <option value={-1}>不提醒</option>
+                  <option value={0}>截止时</option>
+                  <option value={15}>提前 15 分钟</option>
+                  <option value={30}>提前 30 分钟</option>
+                  <option value={60}>提前 1 小时</option>
+                </select>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>仅有日期的事项默认提醒</span>
+                <select
+                  value={prefs.reminders?.dated?.[0]?.days ?? -1}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    updatePrefs({
+                      reminders: {
+                        timed: prefs.reminders?.timed ?? [],
+                        dated: v >= 0 ? [{ days: v, time: v === 0 ? '09:00' : '20:00' }] : [],
+                      },
+                    });
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border text-xs"
+                  style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                >
+                  <option value={-1}>不提醒</option>
+                  <option value={0}>当天 09:00</option>
+                  <option value={1}>前一天 20:00</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 7. 插件扩展（8大内置 + 沙箱插件） ==================== */}
+          {tab === 'plugins' && (
+            <div className="space-y-4">
+              <div className="nub-card nub-glass-card p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold">内置功能模块（8 项）</h2>
+                  <span className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>
+                    按需开启，关闭后界面入口自动收起
+                  </span>
+                </div>
+                <div className="divide-y" style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 45%, transparent)' }}>
+                  {BUILTIN_PLUGINS.map((bp) => {
+                    const rec = snapshot.plugins.find((p) => p.id === bp.id);
+                    const enabled = rec ? rec.enabled : bp.defaultOn;
+                    return (
+                      <label key={bp.id} className="py-3 flex items-center justify-between gap-4 cursor-pointer">
+                        <div>
+                          <div className="text-sm font-medium">{bp.name}</div>
+                          <div className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                            {bp.desc}
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          onChange={(e) => mutate([{ op: 'plugin.enable', id: bp.id, enabled: e.target.checked }], { silent: true })}
+                          className="accent-[var(--primary)] w-4 h-4 shrink-0"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="nub-card nub-glass-card p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-semibold">第三方沙箱插件</h2>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                      在独立 iframe 沙箱中运行，仅经受控 postMessage 读写数据。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleInstallDemoPomodoro}
+                    className="px-4 py-1.5 rounded-full text-xs font-medium cursor-pointer"
+                    style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                  >
+                    + 安装番茄钟示例插件
+                  </button>
+                </div>
+
+                {snapshot.plugins
+                  .filter((p) => !p.builtin)
+                  .map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between p-3 rounded-xl"
+                      style={{ background: 'var(--surface-low)' }}
+                    >
+                      <div>
+                        <div className="text-sm font-medium">
+                          {typeof p.manifest?.name === 'string' ? p.manifest.name : p.id}
+                        </div>
+                        <div className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>
+                          v{p.manifest?.version ?? '1.0.0'} · 权限：{(p.manifest?.permissions ?? []).join(', ')}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {p.manifest?.pages?.[0] && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActivePluginPage({ pluginId: p.id, pageId: p.manifest!.pages![0].id });
+                              setActiveView('plugin');
+                            }}
+                            className="text-xs px-3 py-1 rounded-full cursor-pointer"
+                            style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+                          >
+                            打开
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => mutate([{ op: 'plugin.uninstall', id: p.id }])}
+                          className="text-xs px-2.5 py-1 rounded-full cursor-pointer"
+                          style={{ color: 'var(--error)' }}
+                        >
+                          卸载
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 8. AI 整理配置 ==================== */}
+          {tab === 'ai' && (
+            <div className="space-y-4">
+              <div className="nub-card nub-glass-card p-5 space-y-4">
+                <h2 className="text-base font-semibold">模型配置（OpenAI 兼容接口）</h2>
+                {aiConfigs.length > 0 && (
+                  <div className="space-y-2">
+                    {aiConfigs.map((cfg) => (
+                      <div
+                        key={cfg.id}
+                        className="flex items-center justify-between p-3 rounded-xl"
+                        style={{ background: 'var(--surface-low)' }}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold flex items-center gap-1.5 flex-wrap">
+                            <span>{cfg.name}</span>
+                            {cfg.vision && (
+                              <span
+                                className="text-[10px] px-1.5 py-0.5 rounded-full font-medium"
+                                style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+                              >
+                                多模态识图
+                              </span>
+                            )}
+                            {cfg.active && (
+                              <span className="text-xs" style={{ color: 'var(--primary)' }}>
+                                ● 当前启用
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs truncate mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                            {cfg.model} · {cfg.base_url} · 密钥 {cfg.api_key ? `••••${cfg.api_key.slice(-4)}` : '未填'}
+                          </div>
+                        </div>
+                        <div className="flex gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={aiTesting}
+                            onClick={async () => {
+                              setAiTesting(true);
+                              try {
+                                const res = await testBrowserAiConfig(cfg);
+                                showToast({ message: res.message });
+                              } catch (err) {
+                                showToast({ message: err instanceof Error ? err.message : '连接测试失败', error: true });
+                              } finally {
+                                setAiTesting(false);
+                              }
+                            }}
+                            className="text-xs px-2.5 py-1 rounded-full border cursor-pointer hover:bg-[var(--hover-tint)] disabled:opacity-40"
+                            style={{ borderColor: 'var(--outline-variant)' }}
+                          >
+                            {aiTesting ? '测试中…' : '测试'}
+                          </button>
+                          {!cfg.active && (
+                            <button
+                              type="button"
+                              onClick={() => saveAiConfigs(aiConfigs.map((c) => ({ ...c, active: c.id === cfg.id })))}
+                              className="text-xs px-3 py-1 rounded-full cursor-pointer"
+                              style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+                            >
+                              启用
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => saveAiConfigs(aiConfigs.filter((c) => c.id !== cfg.id))}
+                            className="p-1.5 rounded-full hover:bg-[var(--hover-tint)] cursor-pointer"
+                            style={{ color: 'var(--error)' }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <select
+                    value={aiDraft.provider}
+                    onChange={(e) => {
+                      const p = e.target.value as AiConfig['provider'];
+                      const preset = WEB_AI_PRESETS[p];
+                      setAiDraft({
+                        ...aiDraft,
+                        provider: p,
+                        name: preset.name,
+                        base_url: preset.base_url,
+                        model: preset.model,
+                        vision: preset.vision,
+                      });
+                    }}
+                    className="px-3 py-2 text-sm rounded-xl border"
+                    style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                  >
+                    <option value="zhipu">智谱 AI（GLM-4 / GLM-4V 识图）</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="qwen">通义千问（百炼）</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="custom">自定义（Ollama / LM Studio 等）</option>
+                  </select>
+                  <input
+                    value={aiDraft.model}
+                    onChange={(e) => setAiDraft({ ...aiDraft, model: e.target.value })}
+                    placeholder="模型名称"
+                    className="px-3 py-2 text-sm rounded-xl border outline-none"
+                    style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                  />
+                  <input
+                    value={aiDraft.base_url}
+                    onChange={(e) => setAiDraft({ ...aiDraft, base_url: e.target.value })}
+                    placeholder="接口地址"
+                    className="sm:col-span-2 px-3 py-2 text-sm rounded-xl border outline-none"
+                    style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                  />
+                  <input
+                    type="password"
+                    value={aiDraft.api_key}
+                    onChange={(e) => setAiDraft({ ...aiDraft, api_key: e.target.value })}
+                    placeholder="API 密钥（仅保存在本机，公开版本不含预置密钥）"
+                    className="sm:col-span-2 px-3 py-2 text-sm rounded-xl border outline-none"
+                    style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                  />
+                  <label className="sm:col-span-2 flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--on-surface-variant)' }}>
+                    <input
+                      type="checkbox"
+                      checked={aiDraft.vision}
+                      onChange={(e) => setAiDraft({ ...aiDraft, vision: e.target.checked })}
+                      className="accent-[var(--primary)]"
+                    />
+                    启用多模态图片解析（{WEB_AI_PRESETS[aiDraft.provider].hint}）
+                  </label>
+                  <div className="sm:col-span-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={!aiDraft.base_url || !aiDraft.model}
+                      onClick={async () => {
+                        const saved: AiConfig = { ...aiDraft, id: newId(), active: true, updated_at: Date.now() };
+                        await saveAiConfigs([...aiConfigs.map((c) => ({ ...c, active: false })), saved]);
+                        setAiDraft({ ...aiDraft, id: newId(), api_key: '' });
+                        showToast({ message: `已保存并启用模型“${saved.name}”` });
+                      }}
+                      className="px-5 py-2 rounded-full text-xs font-medium cursor-pointer"
+                      style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                    >
+                      保存并启用配置
+                    </button>
+                    <button
+                      type="button"
+                      disabled={aiTesting || !aiDraft.base_url || !aiDraft.model || !aiDraft.api_key}
+                      onClick={async () => {
+                        setAiTesting(true);
+                        try {
+                          const res = await testBrowserAiConfig(aiDraft);
+                          showToast({ message: res.message });
+                        } catch (err) {
+                          showToast({ message: err instanceof Error ? err.message : '连接失败', error: true });
+                        } finally {
+                          setAiTesting(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-full text-xs font-medium border cursor-pointer hover:bg-[var(--hover-tint)] disabled:opacity-40"
+                      style={{ borderColor: 'var(--outline-variant)' }}
+                    >
+                      {aiTesting ? '测试连接中…' : '测试连通性'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="nub-card nub-glass-card p-5 space-y-2">
+                <h3 className="text-sm font-semibold">全局 AI 说明提示词</h3>
+                <textarea
+                  rows={3}
+                  value={prefs.ai_notes?.['__root__'] ?? ''}
+                  onChange={(e) => updatePrefs({ ai_notes: { ...(prefs.ai_notes ?? {}), __root__: e.target.value } })}
+                  placeholder="例如：我的工作周从周一开始，未说明时间的工作任务默认归入“产品发布”文件夹…"
+                  className="w-full px-3 py-2 text-sm rounded-xl border outline-none"
+                  style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                />
+                {aiUsage.length > 0 && (
+                  <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>
+                    近 30 天累计调用 {aiUsage.length} 次。
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 9. 隐私锁 ==================== */}
+          {tab === 'lock' && (
+            <div className="nub-card nub-glass-card p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-semibold">屏幕隐私锁（PIN 保护）</h2>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--on-surface-variant)' }}>
+                  离开电脑时防止旁人窥见事项列表；PIN 与恢复码均以 SHA-256 哈希保存于本机。
+                </p>
+              </div>
+
+              {lockConfig.enabled ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-sm">
+                    <span>闲置自动锁定时间</span>
+                    <select
+                      value={lockConfig.idleMinutes}
+                      onChange={(e) => setLockConfig({ ...lockConfig, idleMinutes: Number(e.target.value) })}
+                      className="px-3 py-1.5 rounded-lg border text-xs"
+                      style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                    >
+                      <option value={0}>不自动锁定</option>
+                      <option value={1}>1 分钟</option>
+                      <option value={5}>5 分钟</option>
+                      <option value={15}>15 分钟</option>
+                      <option value={30}>30 分钟</option>
+                    </select>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => lockNow('已手动锁定屏幕')}
+                      className="px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+                      style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                    >
+                      立即锁定
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLockConfig({ enabled: false, pinHash: '', recoveryHash: '', idleMinutes: 5 })}
+                      className="px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
+                      style={{ background: 'var(--error-container)', color: 'var(--error)' }}
+                    >
+                      关闭隐私锁
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={newPin}
+                    onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="设置 4–6 位数字 PIN"
+                    className="w-full max-w-xs px-3.5 py-2 text-sm font-mono rounded-xl border outline-none"
+                    style={{ background: 'var(--surface-low)', borderColor: 'var(--outline-variant)' }}
+                  />
+                  <div>
+                    <button
+                      type="button"
+                      disabled={newPin.length < 4}
+                      onClick={async () => {
+                        const recovery = `NUB-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+                        const pinHash = await sha256Hex(newPin);
+                        const recoveryHash = await sha256Hex(recovery);
+                        setLockConfig({ enabled: true, pinHash, recoveryHash, idleMinutes: 5 });
+                        setGeneratedRecovery(recovery);
+                        setNewPin('');
+                        showToast({ message: '隐私锁已启用，请妥善保存恢复码' });
+                      }}
+                      className="px-5 py-2 rounded-full text-xs font-medium cursor-pointer disabled:opacity-40"
+                      style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                    >
+                      开启隐私锁
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {generatedRecovery && (
+                <div className="p-3.5 rounded-xl text-xs space-y-1" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}>
+                  <div className="font-semibold">请立即记录您的恢复码（仅展示这一次）：</div>
+                  <div className="font-mono text-base font-bold select-all">{generatedRecovery}</div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== 10. Agent 接入（CLI & MCP） ==================== */}
+          {tab === 'agent' && (
+            <div className="nub-card nub-glass-card p-5 space-y-4">
+              <div className="flex items-center gap-2 font-semibold text-base">
+                <Bot size={18} style={{ color: 'var(--primary)' }} />
+                <span>Agent 接入（CLI 命令行 & MCP 协议）</span>
+              </div>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+                Nub 将 AI Agent 视为一等用户。启动 <code className="px-1 py-0.5 rounded bg-[var(--surface-container)]">@nub/server</code> 后，Claude Code、Codex 或任意脚本均可通过统一的 18+ 工具接口批量编排依赖计划，所有改动实时推送至界面且可一键撤销。
+              </p>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold">1. 命令行快捷示例</div>
+                <pre
+                  className="p-3.5 rounded-xl text-xs font-mono overflow-x-auto select-all"
+                  style={{ background: 'var(--surface-container)' }}
+                >{`export NUB_URL="http://127.0.0.1:3456"
+export NUB_TOKEN="<你的 API 令牌>"
+
+npx tsx packages/cli/src/index.ts next
+npx tsx packages/cli/src/index.ts apply plan.yaml --dry-run
+npx tsx packages/cli/src/index.ts undo 12`}</pre>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold">2. MCP Streamable HTTP 端点</div>
+                <pre
+                  className="p-3.5 rounded-xl text-xs font-mono overflow-x-auto select-all"
+                  style={{ background: 'var(--surface-container)' }}
+                >{`Endpoint: POST http://127.0.0.1:3456/mcp
+Header:   Authorization: Bearer <NUB_TOKEN>
+Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== 11. 关于 Nub 与客户端行为 ==================== */}
+          {tab === 'about' && (
+            <div className="space-y-4 text-sm">
+              {/* Windows 客户端桌面行为卡片（开机自启 / 重启自动恢复桌面便签 / 版本检查） */}
+              <div className="nub-card nub-glass-card p-5 space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-sm">Windows 桌面客户端行为</span>
+                  <span
+                    className="text-[11px] px-2 py-0.5 rounded-full font-mono"
+                    style={{
+                      background: desktopBridgeReady ? 'var(--primary-container)' : 'var(--surface-container)',
+                      color: desktopBridgeReady ? 'var(--on-primary-container)' : 'var(--on-surface-variant)',
+                    }}
+                  >
+                    {desktopBridgeReady ? `原生桌面端 v${appVersion}` : '网页预览模式'}
+                  </span>
+                </div>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold">开机自动启动 Nub</div>
+                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                      登录 Windows 时自动启动并在后台就绪，配合 Alt+Space 随时速记
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={!desktopBridgeReady}
+                    checked={autoLaunch}
+                    onChange={async (e) => {
+                      const next = e.target.checked;
+                      const bridge = (
+                        window as unknown as {
+                          nubDesktop?: { setAutoLaunch?: (v: boolean) => Promise<{ ok: boolean }> };
+                        }
+                      ).nubDesktop;
+                      const res = await bridge?.setAutoLaunch?.(next);
+                      if (res?.ok) {
+                        setAutoLaunch(next);
+                        showToast({ message: next ? '已开启 Windows 开机自启动' : '已关闭开机自启动' });
+                      }
+                    }}
+                    className="w-4 h-4 accent-[var(--primary)] cursor-pointer disabled:opacity-40"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold">重启自动恢复上次打开的桌面便签</div>
+                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                      记忆每块 3A 桌面便签的位置、透明度与贴边隐藏状态，下次启动自动还原
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={!desktopBridgeReady}
+                    checked={restoreStickies}
+                    onChange={async (e) => {
+                      const next = e.target.checked;
+                      const bridge = (
+                        window as unknown as {
+                          nubDesktop?: { setRestoreStickies?: (v: boolean) => Promise<{ ok: boolean }> };
+                        }
+                      ).nubDesktop;
+                      const res = await bridge?.setRestoreStickies?.(next);
+                      if (res?.ok) {
+                        setRestoreStickies(next);
+                        showToast({ message: next ? '已开启启动自动恢复桌面便签' : '已关闭自动恢复桌面便签' });
+                      }
+                    }}
+                    className="w-4 h-4 accent-[var(--primary)] cursor-pointer disabled:opacity-40"
+                  />
+                </label>
+
+                <div className="pt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      setCheckingUpdate(true);
+                      setUpdateMsg(null);
+                      try {
+                        const bridge = (
+                          window as unknown as {
+                            nubDesktop?: {
+                              checkForUpdates?: () => Promise<{
+                                currentVersion: string;
+                                latestVersion?: string;
+                                hasUpdate?: boolean;
+                                downloadUrl?: string;
+                                error?: string;
+                              }>;
+                            };
+                          }
+                        ).nubDesktop;
+                        if (bridge?.checkForUpdates) {
+                          const r = await bridge.checkForUpdates();
+                          if (r.error) setUpdateMsg(r.error);
+                          else if (r.hasUpdate && r.downloadUrl) {
+                            setUpdateMsg(`发现新版本 v${r.latestVersion}！`);
+                            window.open(r.downloadUrl, '_blank');
+                          } else {
+                            setUpdateMsg(`当前已是最新版本（v${r.currentVersion}）`);
+                          }
+                        } else {
+                          window.open('https://github.com/15819913214/Nub/releases/latest', '_blank');
+                          setUpdateMsg('已打开 GitHub Releases 最新版本发布页');
+                        }
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
+                    }}
+                    className="nub-btn-glass text-xs h-8 px-3.5 font-medium"
+                  >
+                    {checkingUpdate ? '正在检查更新…' : '检查客户端更新'}
+                  </button>
+                  {updateMsg && (
+                    <span className="text-xs" style={{ color: 'var(--primary)' }}>
+                      {updateMsg}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="nub-card nub-glass-card p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-lg">Nub</span>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full font-mono" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}>
+                    v{appVersion}
+                  </span>
+                </div>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+                  理清先后，专注当下。Nub 是以有向无环图（DAG）先后依赖关系为核心的本地优先待办与项目协作软件，融合 Windows 桌面 3A 任务便签、Graphif 自由关系图、多模态 AI 拆解与已完成 AI 报告导出。
+                </p>
+                <div className="pt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveView('next');
+                      setOnboardingOpen(true);
+                    }}
+                    className="nub-btn-prism text-xs h-9 px-4"
+                  >
+                    重新观看新手引导教程
+                  </button>
+                  <a
+                    href={window.location.hostname.endsWith('github.io') ? '#/' : '/'}
+                    className="nub-btn-glass text-xs font-medium h-9 px-4"
+                  >
+                    访问 Nub 产品介绍页 →
+                  </a>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

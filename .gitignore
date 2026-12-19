@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.nub-data/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+.env
+.env.local
+.env.*.local
+apps/**/.env.local
+packages/**/.env.local
+apps/desktop/release/
+apps/web/public/downloads/*.exe

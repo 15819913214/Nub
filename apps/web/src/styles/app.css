@@ -1,0 +1,593 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   Nub Neo-Atelier 精工科技艺术设计体系（创新按钮 / 棱镜界面框 / 双程开闭动效）
+   ========================================================================== */
+
+:root {
+  --font-sans: "Inter", -apple-system, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", Roboto, sans-serif;
+  --font-serif: "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "Sarasa Mono SC", Consolas, monospace;
+
+  /* 精工翡翠微暖白语义色 */
+  --primary: #186B52;
+  --on-primary: #FFFFFF;
+  --primary-container: #D0F5E4;
+  --on-primary-container: #06291D;
+  --secondary-container: #DFEFE7;
+  --on-secondary-container: #0E2B21;
+  --surface: #EFF3F1;
+  --group-bg: rgba(255, 255, 255, 0.92);
+  --surface-low: #F7FAF8;
+  --surface-container: #E7ECE9;
+  --surface-high: #DDE4E0;
+  --surface-highest: #D2DBD6;
+  --on-surface: #121816;
+  --on-surface-variant: #48544E;
+  --outline: #74817B;
+  --outline-variant: #CFD9D3;
+  --rail: #C0CCC5;
+  --seg-on: #FFFFFF;
+  --nav-active-bg: color-mix(in srgb, var(--primary) 12%, transparent);
+  --error: #C82828;
+  --error-container: #FFE0DE;
+  --warn: #A65E00;
+  --on-warn: #FFFFFF;
+  --inverse-surface: #151C19;
+  --on-inverse-surface: #EEF4F1;
+  --inverse-primary: #7CEBC0;
+  --hover-tint: rgba(18, 28, 24, 0.052);
+  --prism-highlight: rgba(255, 255, 255, 0.72);
+  --shadow-1: 0 2px 6px rgba(10, 22, 18, 0.045), 0 8px 20px -10px rgba(10, 22, 18, 0.08);
+  --shadow-2: 0 12px 34px -10px rgba(10, 22, 18, 0.14);
+  --shadow-3: 0 26px 64px -16px rgba(8, 18, 14, 0.26);
+
+  --radius-card: 20px;
+  --radius-dialog: 26px;
+  --radius-quick: 22px;
+  --radius-btn: 14px;
+  --radius-seg: 13px;
+  --glass-blur: 22px;
+  --glass-opacity: 0.72;
+  --motion-fast: 170ms;
+  --motion-panel: 280ms;
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+html[data-color-scheme="dark"] {
+  --primary: #7CEBC0;
+  --on-primary: #043222;
+  --primary-container: #0D4B37;
+  --on-primary-container: #C4F7DF;
+  --secondary-container: #1C3129;
+  --on-secondary-container: #D8F0E4;
+  --surface: #0A0F0E;
+  --group-bg: rgba(19, 26, 24, 0.9);
+  --surface-low: #101614;
+  --surface-container: #19211F;
+  --surface-high: #212B27;
+  --surface-highest: #2A3530;
+  --on-surface: #E7EEEA;
+  --on-surface-variant: #9BAEA4;
+  --outline: #718179;
+  --outline-variant: #28352F;
+  --rail: #42504A;
+  --seg-on: #232E29;
+  --nav-active-bg: color-mix(in srgb, var(--primary) 16%, transparent);
+  --error: #FFB4AB;
+  --error-container: #741216;
+  --warn: #FFB870;
+  --on-warn: #4A2800;
+  --inverse-surface: #E7EEEA;
+  --on-inverse-surface: #141C18;
+  --inverse-primary: #186B52;
+  --hover-tint: rgba(255, 255, 255, 0.065);
+  --prism-highlight: rgba(255, 255, 255, 0.14);
+  --shadow-1: 0 4px 12px rgba(0, 0, 0, 0.34);
+  --shadow-2: 0 14px 36px rgba(0, 0, 0, 0.48);
+  --shadow-3: 0 28px 66px rgba(0, 0, 0, 0.66);
+}
+
+/* ==================== 主题二：简洁（Plain 极简瑞士网格） ==================== */
+html[data-app-theme="plain"] {
+  --surface: #F9FAFA;
+  --group-bg: #FFFFFF;
+  --surface-low: #FFFFFF;
+  --surface-container: #F1F2F3;
+  --surface-high: #E8EAEB;
+  --surface-highest: #E1E3E5;
+  --outline-variant: #E4E6E8;
+  --radius-card: 12px;
+  --radius-dialog: 16px;
+  --radius-quick: 14px;
+  --radius-btn: 10px;
+  --radius-seg: 10px;
+}
+html[data-app-theme="plain"][data-color-scheme="dark"] {
+  --surface: #09090B;
+  --group-bg: #111114;
+  --surface-low: #0D0D10;
+  --surface-container: #1A1A1F;
+  --surface-high: #222228;
+  --surface-highest: #2A2A32;
+  --outline-variant: #24242A;
+}
+
+/* ==================== 主题三：纸张（Paper 手账编辑感） ==================== */
+html[data-app-theme="paper"] {
+  --surface: #F2ECDF;
+  --group-bg: #FFFCF6;
+  --surface-low: #ECE4D4;
+  --surface-container: #E7DFCE;
+  --surface-high: #E0D7C5;
+  --surface-highest: #D9CEBA;
+  --on-surface: #25201B;
+  --on-surface-variant: #5E554B;
+  --outline-variant: #D5C9B5;
+  --radius-card: 10px;
+  --radius-dialog: 14px;
+  --radius-quick: 12px;
+  --radius-btn: 9px;
+  --radius-seg: 8px;
+}
+html[data-app-theme="paper"][data-color-scheme="dark"] {
+  --surface: #1B1814;
+  --group-bg: #231F1A;
+  --surface-low: #1F1B17;
+  --surface-container: #2A251F;
+  --surface-high: #312B24;
+  --surface-highest: #3A332B;
+  --on-surface: #ECE5D8;
+  --on-surface-variant: #B5AA99;
+  --outline-variant: #453D34;
+}
+html[data-app-theme="paper"] .nub-app-root {
+  font-family: var(--font-serif);
+  background-image: radial-gradient(rgba(120, 100, 70, 0.07) 1px, transparent 0);
+  background-size: 16px 16px;
+}
+
+/* ==================== 主题四：玻璃（Glass 流体折射） ==================== */
+html[data-app-theme="glass"] {
+  --radius-card: 24px;
+  --radius-dialog: 28px;
+  --radius-quick: 26px;
+  --radius-btn: 16px;
+}
+html[data-app-theme="glass"] .nub-app-root {
+  background:
+    radial-gradient(at 10% 10%, color-mix(in srgb, var(--primary) 20%, transparent), transparent 48%),
+    radial-gradient(at 90% 18%, color-mix(in srgb, var(--primary-container) 36%, transparent), transparent 50%),
+    radial-gradient(at 78% 92%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 45%),
+    var(--surface);
+}
+html[data-app-theme="glass"] .nub-glass-card {
+  background: color-mix(in srgb, var(--group-bg) calc(var(--glass-opacity) * 100%), transparent);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.5);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.5);
+}
+
+/* ==================== 全局画布：精密极光 + 建筑微网格底纹 ==================== */
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  color: var(--on-surface);
+  background: var(--surface);
+  -webkit-font-smoothing: antialiased;
+  scrollbar-gutter: stable;
+}
+
+.nub-app-root {
+  background-color: var(--surface);
+  background-image:
+    radial-gradient(880px 440px at 84% -8%, color-mix(in srgb, var(--primary) 10%, transparent), transparent 64%),
+    radial-gradient(660px 400px at 12% 108%, color-mix(in srgb, var(--primary) 7%, transparent), transparent 60%),
+    linear-gradient(to right, color-mix(in srgb, var(--on-surface) 2.4%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--on-surface) 2.4%, transparent) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 38px 38px, 38px 38px;
+}
+
+.nub-scroll {
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.nub-scroll::-webkit-scrollbar {
+  display: none;
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== 创新界面框：悬浮舱体 + 双层光棱折射卡片 ==================== */
+.nub-sidebar-island {
+  position: relative;
+  background: color-mix(in srgb, var(--group-bg) 88%, transparent);
+  backdrop-filter: blur(22px) saturate(1.45);
+  -webkit-backdrop-filter: blur(22px) saturate(1.45);
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 68%, transparent);
+  border-radius: 24px;
+  box-shadow:
+    inset 0 1px 0 var(--prism-highlight),
+    inset 0 0 0 1px color-mix(in srgb, var(--primary) 5%, transparent),
+    var(--shadow-2);
+}
+
+.nub-sidebar-island::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 24px;
+  right: 24px;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--primary) 55%, transparent), transparent);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.nub-card {
+  position: relative;
+  background: var(--group-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-radius: var(--radius-card);
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 66%, transparent);
+  box-shadow:
+    inset 0 1px 0 var(--prism-highlight),
+    var(--shadow-1);
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    background var(--motion-fast) ease;
+}
+
+.nub-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--outline-variant));
+  box-shadow:
+    inset 0 1px 0 var(--prism-highlight),
+    0 12px 28px -12px color-mix(in srgb, var(--primary) 16%, rgba(10, 20, 16, 0.14));
+}
+
+/* 弹窗/浮层精工折射框（带顶部光棱指示线） */
+.nub-dialog-frame {
+  position: relative;
+  background: color-mix(in srgb, var(--group-bg) 95%, transparent);
+  backdrop-filter: blur(28px) saturate(1.55);
+  -webkit-backdrop-filter: blur(28px) saturate(1.55);
+  border-radius: var(--radius-dialog);
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--outline-variant));
+  box-shadow:
+    inset 0 1px 0 var(--prism-highlight),
+    var(--shadow-3);
+}
+.nub-dialog-frame::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 28px;
+  right: 28px;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* ==================== 创新按钮系统（光棱主按钮 / 磁吸玻璃次按钮 / 导航光柱） ==================== */
+.nub-btn-prism {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--radius-btn);
+  background: linear-gradient(135deg, var(--primary), color-mix(in srgb, var(--primary) 76%, #071d16));
+  color: var(--on-primary);
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--primary) 85%, #fff);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 10px 24px -10px color-mix(in srgb, var(--primary) 62%, transparent);
+  transition:
+    transform 0.2s var(--motion-spring),
+    box-shadow 0.22s ease,
+    filter 0.2s ease;
+}
+.nub-btn-prism::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 22%, rgba(255, 255, 255, 0.28) 50%, transparent 78%);
+  transform: translateX(-125%);
+  transition: transform 0.55s var(--motion-ease);
+  pointer-events: none;
+}
+.nub-btn-prism:hover:not(:disabled)::after {
+  transform: translateX(125%);
+}
+.nub-btn-prism:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 14px 30px -10px color-mix(in srgb, var(--primary) 72%, transparent);
+}
+.nub-btn-prism:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.nub-btn-glass {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--radius-btn);
+  background: color-mix(in srgb, var(--group-bg) 82%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: var(--on-surface);
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 78%, transparent);
+  box-shadow: inset 0 1px 0 var(--prism-highlight), 0 2px 8px -4px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  transition:
+    transform 0.18s var(--motion-spring),
+    border-color 0.18s ease,
+    background 0.18s ease,
+    box-shadow 0.18s ease;
+}
+.nub-btn-glass:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--outline-variant));
+  background: color-mix(in srgb, var(--primary) 6%, var(--group-bg));
+  box-shadow: inset 0 1px 0 var(--prism-highlight), 0 8px 18px -8px color-mix(in srgb, var(--primary) 26%, transparent);
+}
+.nub-btn-glass:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* 侧边栏导航项：带液态垂直发光指示光柱 */
+.nub-nav-item {
+  position: relative;
+  border-radius: 14px;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s var(--motion-ease);
+}
+.nub-nav-item:hover {
+  background: var(--hover-tint);
+  transform: translateX(2px);
+}
+.nub-nav-item.is-active {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--primary) 16%, transparent), color-mix(in srgb, var(--primary) 5%, transparent));
+  color: var(--on-secondary-container);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.nub-nav-item.is-active::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 7px;
+  bottom: 7px;
+  width: 3.5px;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--primary) 75%, transparent);
+}
+
+/* 顶栏紧凑精密状态胶囊 */
+.nub-topbar-chip {
+  background: color-mix(in srgb, var(--group-bg) 80%, transparent);
+  backdrop-filter: blur(16px);
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 65%, transparent);
+  box-shadow: inset 0 1px 0 var(--prism-highlight), var(--shadow-1);
+}
+
+/* ==================== 电影级双程动画体系（打开动画 + 关闭动画 + 视图切换 + 交互微动效） ==================== */
+
+/* 主工作区视图切换景深上浮（快速干脆，零模糊滞后感） */
+@keyframes nubViewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.994);
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+.nub-view-enter {
+  animation: nubViewEnter 210ms var(--motion-ease);
+}
+
+/* 通用淡入淡出（遮罩） */
+@keyframes nubBackdropIn {
+  from { opacity: 0; backdrop-filter: blur(0px); }
+  to { opacity: 1; backdrop-filter: blur(6px); }
+}
+@keyframes nubBackdropOut {
+  from { opacity: 1; backdrop-filter: blur(6px); }
+  to { opacity: 0; backdrop-filter: blur(0px); }
+}
+.nub-backdrop-in {
+  animation: nubBackdropIn 210ms var(--motion-ease) forwards;
+}
+.nub-backdrop-out {
+  animation: nubBackdropOut 190ms ease-in forwards;
+}
+
+/* 弹窗打开 & 关闭动画 */
+@keyframes nubModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+@keyframes nubModalOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.94);
+    filter: blur(6px);
+  }
+}
+.nub-modal-in {
+  animation: nubModalIn 260ms var(--motion-spring) forwards;
+}
+.nub-modal-out {
+  animation: nubModalOut 190ms ease-in forwards;
+}
+
+/* Alt+Space 浮窗打开 & 关闭动画 */
+@keyframes nubSpotlightIn {
+  from {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.95);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+@keyframes nubSpotlightOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.95);
+    filter: blur(8px);
+  }
+}
+.nub-spotlight-backdrop {
+  background: rgba(8, 14, 14, 0.32);
+  backdrop-filter: blur(6px);
+}
+.nub-spotlight-card {
+  animation: nubSpotlightIn 250ms var(--motion-spring) forwards;
+}
+.nub-spotlight-card-out {
+  animation: nubSpotlightOut 190ms ease-in forwards;
+}
+
+/* 右侧详情抽屉打开 & 关闭动画 */
+@keyframes nubDrawerIn {
+  from {
+    opacity: 0;
+    transform: translateX(36px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+    filter: blur(0);
+  }
+}
+@keyframes nubDrawerOut {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(36px);
+    filter: blur(4px);
+  }
+}
+.nub-drawer-in {
+  animation: nubDrawerIn 260ms var(--motion-ease) forwards;
+}
+.nub-drawer-out {
+  animation: nubDrawerOut 190ms ease-in forwards;
+}
+
+/* 右键菜单/下拉面板弹开 & 收合动画 */
+@keyframes nubFadeUp {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); filter: blur(3px); }
+  to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+}
+@keyframes nubMenuOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(6px) scale(0.95); }
+}
+.nub-animate-in {
+  animation: nubFadeUp 230ms var(--motion-spring);
+}
+.nub-animate-out {
+  animation: nubMenuOut 160ms ease-in forwards;
+}
+
+/* 解锁闪烁高光动效 (1.6s) */
+@keyframes nubUnlockFlash {
+  0% { background-color: var(--primary-container); box-shadow: inset 3px 0 0 var(--primary); }
+  70% { background-color: var(--primary-container); }
+  100% { background-color: transparent; }
+}
+.nub-flash-unlock {
+  animation: nubUnlockFlash 1.6s ease-out;
+}
+
+/* 勾选弹跳与能量脉冲 */
+@keyframes nubCheckPop {
+  0% { transform: scale(1); }
+  38% { transform: scale(1.24); box-shadow: 0 0 0 6px color-mix(in srgb, var(--primary) 30%, transparent); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 transparent; }
+}
+.nub-check-pop {
+  animation: nubCheckPop 0.34s var(--motion-spring);
+}
+
+/* 关系图脉冲连线光圈 */
+@keyframes nubPulseRing {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 48%, transparent); }
+  70% { box-shadow: 0 0 0 12px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.nub-pulse-node {
+  animation: nubPulseRing 1.3s infinite;
+}
+
+/* 新手引导聚光灯高亮呼吸脉冲 */
+@keyframes nubTourPulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--primary), 0 0 24px color-mix(in srgb, var(--primary) 48%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary) 65%, transparent), 0 0 38px color-mix(in srgb, var(--primary) 72%, transparent); }
+}
+.nub-tour-spotlight-ring {
+  animation: nubTourPulse 1.8s ease-in-out infinite;
+}
+
+/* 禁止界面非输入文字误选 */
+.nub-no-select {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

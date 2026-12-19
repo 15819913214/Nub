@@ -1,0 +1,461 @@
+/* ==========================================================================
+   Nub 艺术级 3 屏官网样式（字母 N 互动机器人 + 动态大屏讲师剧场 + 桌面客户端下载中心）
+   ========================================================================== */
+
+.nub-landing {
+  --bg: #f1f4f2;
+  --bg-elevated: rgba(255, 255, 255, 0.72);
+  --bg-card: rgba(255, 255, 255, 0.82);
+  --ink: #101715;
+  --ink-soft: #4a5751;
+  --ink-mute: #7c8b84;
+  --accent: #186b52;
+  --accent-glow: #6ef0bd;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(24, 107, 82, 0.12);
+  --border: rgba(16, 23, 21, 0.1);
+  --ring-1: #186b52;
+  --ring-2: #528c79;
+  --ring-3: #85b5a4;
+  --shadow-card: 0 28px 72px -22px rgba(10, 20, 16, 0.16), 0 2px 8px rgba(10, 20, 16, 0.05);
+  --mascot-shell-hi: #ffffff;
+  --mascot-shell-mid: #eef4f1;
+  --mascot-shell-lo: #cddbd4;
+
+  position: relative;
+  height: 100vh;
+  width: 100vw;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-snap-type: y mandatory;
+  scroll-behavior: smooth;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  transition: background 0.55s cubic-bezier(0.22, 1, 0.36, 1), color 0.45s ease;
+}
+
+.nub-landing[data-dark="true"] {
+  --bg: #080c0d;
+  --bg-elevated: rgba(18, 25, 27, 0.76);
+  --bg-card: rgba(19, 27, 30, 0.84);
+  --ink: #eef4f1;
+  --ink-soft: #97a8a1;
+  --ink-mute: #64746e;
+  --border: rgba(255, 255, 255, 0.11);
+  --shadow-card: 0 32px 84px -18px rgba(0, 0, 0, 0.7);
+  --mascot-shell-hi: #374440;
+  --mascot-shell-mid: #232d2a;
+  --mascot-shell-lo: #121816;
+}
+
+.nub-landing::-webkit-scrollbar {
+  display: none;
+}
+.nub-landing {
+  scrollbar-width: none;
+}
+
+/* ==================== 艺术背景层：极光 + 精密坐标网格 + 双旋轨道 ==================== */
+.nub-art-aurora {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(720px 500px at 16% 18%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 68%),
+    radial-gradient(660px 520px at 84% 80%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 70%),
+    radial-gradient(480px 380px at 54% 44%, color-mix(in srgb, var(--accent-glow) 13%, transparent), transparent 72%);
+  transition: background 0.65s ease;
+}
+
+.nub-bg-grid {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--ink) 5.5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ink) 5.5%, transparent) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 76% 74% at 50% 50%, #000 32%, transparent 100%);
+  opacity: 0.55;
+}
+
+.nub-rings {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+@keyframes nubSpinCW {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes nubSpinCCW {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+.nub-ring-a { animation: nubSpinCW 92s linear infinite; }
+.nub-ring-b { animation: nubSpinCCW 134s linear infinite; }
+
+/* ==================== 顶部悬浮磨砂棱镜胶囊导航 ==================== */
+.nub-float-header {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  transform: translate(-50%, -140%) scale(0.92);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  backdrop-filter: blur(24px) saturate(1.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 40px -10px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease;
+}
+.nub-float-header.on {
+  transform: translate(-50%, 0) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 右侧 3 屏极简分页指示器 */
+.nub-screen-dots {
+  position: fixed;
+  right: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nub-screen-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--ink) 22%, transparent);
+  transition: height 0.35s cubic-bezier(0.22, 1, 0.36, 1), background 0.3s ease;
+}
+.nub-screen-dot.active {
+  height: 30px;
+  background: var(--accent);
+}
+
+/* ==================== 3 屏基础结构与切屏动效 ==================== */
+.nub-screen {
+  position: relative;
+  z-index: 2;
+  min-height: 100vh;
+  width: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 76px 24px 56px;
+  box-sizing: border-box;
+}
+
+.nub-reveal {
+  opacity: 0;
+  transform: translateY(32px) scale(0.975);
+  filter: blur(8px);
+  transition:
+    opacity 0.72s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.78s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nub-screen.is-active .nub-reveal {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  filter: blur(0);
+}
+.nub-reveal.d1 { transition-delay: 80ms; }
+.nub-reveal.d2 { transition-delay: 180ms; }
+.nub-reveal.d3 { transition-delay: 280ms; }
+
+/* 首屏渐进序幕阶段 */
+.nub-hero-stage {
+  opacity: 0;
+  transform: translateY(26px) scale(0.95);
+  filter: blur(10px);
+  transition:
+    opacity 0.9s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 1s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nub-hero-stage.in {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  filter: blur(0);
+}
+
+@keyframes nubCorePulseIntro {
+  0% { transform: scale(0.5); opacity: 0.3; }
+  50% { transform: scale(1.3); opacity: 0.9; }
+  100% { transform: scale(2); opacity: 0; }
+}
+.nub-intro-core-dot {
+  animation: nubCorePulseIntro 1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes nubStrokeDraw {
+  from { stroke-dashoffset: 680; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes nubFillReveal {
+  from { fill-opacity: 0; }
+  to { fill-opacity: 1; }
+}
+.nub-brand-stroke {
+  stroke-dasharray: 680;
+  stroke-dashoffset: 680;
+  fill-opacity: 0;
+}
+.nub-brand-stroke.play {
+  animation:
+    nubStrokeDraw 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    nubFillReveal 0.8s ease 0.7s forwards;
+}
+
+/* ==================== 字母 N 互动机器人动作骨骼动画 ==================== */
+@keyframes nbotIdle {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes nbotWalkBob {
+  0%, 100% { transform: translateY(0px) rotate(-1.5deg); }
+  25% { transform: translateY(-7px) rotate(1.2deg); }
+  50% { transform: translateY(0px) rotate(1.5deg); }
+  75% { transform: translateY(-7px) rotate(-1.2deg); }
+}
+@keyframes nbotJump {
+  0% { transform: translateY(0) scale(1, 1); }
+  18% { transform: translateY(5px) scale(1.08, 0.9); }
+  48% { transform: translateY(-38px) scale(0.95, 1.07); }
+  76% { transform: translateY(3px) scale(1.06, 0.93); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+@keyframes nbotLegLeftWalk {
+  0%, 100% { transform: rotate(-16deg) translateY(-2px); }
+  50% { transform: rotate(18deg) translateY(1px); }
+}
+@keyframes nbotLegRightWalk {
+  0%, 100% { transform: rotate(18deg) translateY(1px); }
+  50% { transform: rotate(-18deg) translateY(-3px); }
+}
+@keyframes nbotRightFootTap {
+  0%, 82%, 100% { transform: rotate(0deg); }
+  88% { transform: rotate(-10deg) translateY(-2px); }
+  94% { transform: rotate(2deg); }
+}
+@keyframes nbotArmLeftWalk {
+  0%, 100% { transform: rotate(14deg); }
+  50% { transform: rotate(-14deg); }
+}
+@keyframes nbotArmRightWalk {
+  0%, 100% { transform: rotate(-14deg); }
+  50% { transform: rotate(14deg); }
+}
+@keyframes nbotArmWave {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-10deg); }
+}
+@keyframes nbotTeacherPoint {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(-12deg); }
+  70% { transform: rotate(4deg); }
+}
+@keyframes nbotBurstRing {
+  0% { transform: translate(-50%, -50%) scale(0.35); opacity: 0.9; }
+  100% { transform: translate(-50%, -50%) scale(1.7); opacity: 0; }
+}
+@keyframes nubCrystalBob {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes nubAntennaPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(0.85); }
+}
+
+.nub-nbot-idle { animation: nbotIdle 3s ease-in-out infinite; }
+.nub-nbot-walk-bob { animation: nbotWalkBob 0.56s ease-in-out infinite; }
+.nub-nbot-jump { animation: nbotJump 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards !important; }
+.nub-crystal-bob { animation: nubCrystalBob 2.2s ease-in-out infinite; }
+.nub-antenna-pulse { transform-box: fill-box; transform-origin: center; animation: nubAntennaPulse 1.6s ease-in-out infinite; }
+
+.nub-leg-left-walk { transform-origin: 59px 140px; animation: nbotLegLeftWalk 0.56s ease-in-out infinite; }
+.nub-leg-right-walk { transform-origin: 122px 140px; animation: nbotLegRightWalk 0.56s ease-in-out infinite; }
+.nub-leg-jump-l { transform-origin: 59px 140px; transform: rotate(14deg); }
+.nub-leg-jump-r { transform-origin: 122px 140px; transform: rotate(-16deg); }
+.nub-right-foot-tap { transform-origin: 122px 140px; animation: nbotRightFootTap 4.2s ease-in-out infinite; }
+
+.nub-arm-left-walk { transform-origin: 38px 84px; animation: nbotArmLeftWalk 0.56s ease-in-out infinite; }
+.nub-arm-right-walk { transform-origin: 142px 84px; animation: nbotArmRightWalk 0.56s ease-in-out infinite; }
+.nub-arm-wave-l { transform-origin: 38px 84px; animation: nbotArmWave 3.2s ease-in-out infinite; }
+.nub-arm-wave-r { transform-origin: 142px 84px; animation: nbotArmWave 3.2s ease-in-out 0.6s infinite; }
+.nub-arm-cheer-l { transform-origin: 38px 84px; transform: rotate(34deg); transition: transform 180ms ease; }
+.nub-arm-cheer-r { transform-origin: 142px 84px; transform: rotate(-34deg); transition: transform 180ms ease; }
+.nub-arm-teacher { transform-origin: 142px 84px; animation: nbotTeacherPoint 2.6s ease-in-out infinite; }
+
+.nub-nbot-burst {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 118px;
+  height: 118px;
+  border-radius: 999px;
+  border: 2.5px solid var(--accent-glow);
+  box-shadow: 0 0 26px var(--accent-glow);
+  animation: nbotBurstRing 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.nub-mascot-bubble {
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  animation: nubSlideFade 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ==================== 动态大屏未来科技框 ==================== */
+.nub-bigscreen-frame {
+  position: relative;
+  border-radius: 30px;
+  background: linear-gradient(155deg, rgba(13, 19, 22, 0.96), rgba(8, 12, 15, 0.98));
+  border: 1px solid rgba(110, 240, 189, 0.28);
+  box-shadow:
+    0 34px 90px -22px rgba(4, 14, 12, 0.56),
+    0 0 0 1px rgba(255, 255, 255, 0.06) inset,
+    0 0 48px -18px color-mix(in srgb, var(--accent-glow) 36%, transparent);
+  overflow: hidden;
+  color: #eef4f1;
+}
+
+.nub-bigscreen-scan {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(110, 240, 189, 0.05) 48%,
+    rgba(110, 240, 189, 0.12) 50%,
+    transparent 54%
+  );
+  animation: nubScanSweep 5.5s linear infinite;
+}
+
+@keyframes nubScanSweep {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(100%); }
+}
+
+@keyframes nubSlideFade {
+  from { opacity: 0; transform: translateY(12px) scale(0.98); filter: blur(4px); }
+  to { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+}
+.nub-ppt-stage {
+  animation: nubSlideFade 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 高级光棱玻璃面板与按钮 */
+.nub-glass-panel {
+  background: var(--bg-card);
+  backdrop-filter: blur(24px) saturate(1.45);
+  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.nub-pill-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.25s ease, background 0.25s ease;
+}
+.nub-pill-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 25%, rgba(255, 255, 255, 0.26) 50%, transparent 75%);
+  transform: translateX(-120%);
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nub-pill-btn:hover::after {
+  transform: translateX(120%);
+}
+.nub-pill-btn:hover {
+  transform: translateY(-2px);
+}
+.nub-pill-btn:active {
+  transform: scale(0.96);
+}
+.nub-pill-btn.primary {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #0a2018));
+  color: var(--on-accent);
+  box-shadow: 0 14px 34px -10px color-mix(in srgb, var(--accent) 58%, transparent);
+}
+.nub-pill-btn.ghost {
+  background: var(--bg-elevated);
+  color: var(--ink);
+  border-color: var(--border);
+  backdrop-filter: blur(14px);
+}
+
+/* 首页机器人专属步行跑道微光 */
+.nub-walk-stage-track {
+  position: relative;
+  width: min(560px, 92vw);
+  height: 2px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 45%, transparent), transparent);
+}
+
+@keyframes nubScrollCue {
+  0%, 100% { transform: translateY(0); opacity: 0.45; }
+  50% { transform: translateY(6px); opacity: 1; }
+}
+.nub-scroll-cue {
+  animation: nubScrollCue 2.2s ease-in-out infinite;
+}
+
+dialog.nub-about-dialog {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 26px;
+  background: var(--bg-card);
+  color: var(--ink);
+  backdrop-filter: blur(28px);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.28);
+  max-width: 460px;
+  width: calc(100vw - 32px);
+}
+dialog.nub-about-dialog::backdrop {
+  background: rgba(8, 12, 14, 0.48);
+  backdrop-filter: blur(6px);
+}

@@ -1,0 +1,68 @@
+{
+  "name": "@nub/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nub Windows/macOS 原生桌面客户端：无边框透明置顶 3A 任务桌面便签、贴屏边隐藏、多便签拖拽合并与全局 Alt+Space 呼出",
+  "author": "Nub Studio",
+  "main": "main.mjs",
+  "scripts": {
+    "gen:icon": "node scripts/gen-icon.mjs",
+    "start": "electron .",
+    "dist:win": "node scripts/gen-icon.mjs && electron-builder --win nsis --x64",
+    "pack:win": "node scripts/gen-icon.mjs && electron-builder --win dir --x64"
+  },
+  "devDependencies": {
+    "electron": "35.7.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.nubstudio.desktop",
+    "productName": "Nub",
+    "electronVersion": "35.7.5",
+    "copyright": "Copyright © 2026 Nub Studio",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.mjs",
+      "preload.cjs",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web-dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "assets/icon.ico",
+        "to": "icon.ico"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "Nub-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nub",
+      "uninstallDisplayName": "Nub 待办工作台",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

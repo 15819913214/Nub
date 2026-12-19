@@ -1,0 +1,57 @@
+import React, { Suspense, lazy } from 'react';
+import { Route, Router, Switch, useLocation } from 'wouter';
+import { useHashLocation } from 'wouter/use-hash-location';
+import { NubProvider } from './store/NubContext';
+import { AppShell } from './layout/AppShell';
+
+const LandingPage = lazy(() =>
+  import('./landing/LandingPage').then((m) => ({ default: m.LandingPage }))
+);
+const WidgetWindowPage = lazy(() =>
+  import('./views/WidgetWindowPage').then((m) => ({ default: m.WidgetWindowPage }))
+);
+
+const PageFallback: React.FC = () => (
+  <div
+    className="h-screen w-screen flex items-center justify-center text-xs"
+    style={{ background: 'var(--surface)', color: 'var(--on-surface-variant)' }}
+  >
+    正在加载 Nub…
+  </div>
+);
+
+const WorkspaceApp: React.FC = () => (
+  <NubProvider>
+    <AppShell />
+  </NubProvider>
+);
+
+const AppRoutes: React.FC = () => {
+  const [, setLocation] = useLocation();
+  const enterApp = () => setLocation('/app');
+
+  return (
+    <Suspense fallback={<PageFallback />}>
+      <Switch>
+        <Route path="/">{() => <LandingPage onEnterApp={enterApp} />}</Route>
+        <Route path="/app" component={WorkspaceApp} />
+        <Route path="/app/:rest*" component={WorkspaceApp} />
+        <Route path="/widget/sticky/:id" component={WidgetWindowPage} />
+        <Route>{() => <LandingPage onEnterApp={enterApp} />}</Route>
+      </Switch>
+    </Suspense>
+  );
+};
+
+export const App: React.FC = () => {
+  const useHash =
+    typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+
+  return useHash ? (
+    <Router hook={useHashLocation}>
+      <AppRoutes />
+    </Router>
+  ) : (
+    <AppRoutes />
+  );
+};
