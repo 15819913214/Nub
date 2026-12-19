@@ -43,7 +43,7 @@ const PALETTES = [
 ] as const;
 
 const GITHUB_RELEASES_WIN_EXE =
-  'https://github.com/15819913214/Nub/releases/download/v1.0.0/Nub-Setup-1.0.0.exe';
+  'https://github.com/15819913214/Nub/releases/download/v1.1.0/Nub-Setup-1.1.0.exe';
 const GITHUB_RELEASES_PAGE = 'https://github.com/15819913214/Nub/releases/latest';
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onEnterApp }) => {
@@ -195,15 +195,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onEnterApp }) => {
     if (platform === 'windows') {
       const a = document.createElement('a');
       a.href = GITHUB_RELEASES_WIN_EXE;
-      a.download = 'Nub-Setup-1.0.0.exe';
+      a.download = 'Nub-Setup-1.1.0.exe';
       a.rel = 'noopener noreferrer';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       setDownloadTip(
         isEn
-          ? 'Downloading Nub-Setup-1.0.0.exe from GitHub Releases — run installer for native Windows desktop sticky HUD & onboarding!'
-          : '已开始从 GitHub Releases 下载 Nub-Setup-1.0.0.exe！安装启动后自动开启新手引导与 Windows 原生 3A 桌面便签（也可前往 Releases 页面查看校验）。'
+          ? 'Downloading Nub-Setup-1.1.0.exe from GitHub Releases — run installer for standalone Alt+Space search, smooth 4-edge sticky HUD & tray close options!'
+          : '已开始从 GitHub Releases 下载最新 v1.1.0 安装包 Nub-Setup-1.1.0.exe！（含独立 Alt+Space 搜索窗、无闪屏四边吸附桌面便签、三合一关系图与关闭隐藏托盘设置）'
       );
       return;
     } else {

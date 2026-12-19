@@ -1,14 +1,14 @@
 /**
  * Nub Windows / macOS 原生桌面主进程（Electron）
- * 核心能力：
- * 1. 内置零外部依赖本地 HTTP 静态托管（托管 apps/web/dist）+ 同源大模型代理（/api/ai-proxy/zhipu|deepseek|qwen）
- * 2. 真正的 Windows 桌面级无边框透明置顶 3A 任务便签与桌面日历窗口管理器：
- *    - 独立存活于 Windows 桌面上（主窗口最小化或关闭至托盘后便签依然独立保留）
- *    - 拖至 Windows 屏幕左/右/顶边缘自动吸边隐藏为 28px 发光侧边标签耳，鼠标移入瞬间平滑展开
- *    - 支持透明度实时调节与「点击穿透只读锁定」（全局 Alt+Shift+L 或托盘菜单随时一键解锁）
- *    - 两块桌面便签窗口相互拖拽重叠时自动高亮提示，松手合并为多标头 3A 任务组并关闭源窗
- * 3. 开机自启（app.setLoginItemSettings）、重启自动恢复上次桌面便签窗口位置与状态、以及 GitHub Releases 检查更新
- * 4. 全局系统级 Alt+Space 快捷键唤醒主窗并弹出极简多模态快记浮窗 + 系统托盘常驻管理
+ * 本轮深度重构核心能力：
+ * 1. 全局 Alt+Space 独立透明搜索窗（captureWin）：
+ *    - 绝对不拉起主软件窗口背景，只在当前鼠标所在显示器顶部中央弹出透明悬浮搜索框 + 站立的 Nub 字母 N 机器人
+ *    - 支持内容增高动态自适应高度，按 Esc / 提交后自动平滑隐身
+ * 2. 零闪屏、零抽搐、丝滑自由拖动的 Windows 桌面 3A 便签管理器：
+ *    - 采用主进程 screen.getCursorScreenPoint() 精准位移拖拽（绝不吞双击改标题，100% 流畅自由挪动）
+ *    - 主进程单一权威轮询 + 迟滞防抖（Hysteresis）控制「上下左右四边自动吸附隐藏」与「鼠标经过标题栏自动展开/隐藏 vs 常开模式」，从根本上消除 Windows 透明窗闪屏抽搐！
+ *    - 自动吸附开关可自由开关，且支持多便签重叠磁吸合并、透明度、点击穿透锁定（Alt+Shift+L 解锁）
+ * 3. 主窗口点击 × 关闭策略（首次关闭弹窗询问是否隐藏到系统托盘，记住选择，设置页随时可改）
  */
 import {
   app,
@@ -32,19 +32,36 @@ const GITHUB_REPO = '15819913214/Nub';
 let localBaseUrl = process.env.NUB_APP_URL || '';
 let staticServer = null;
 let mainWin = null;
+let captureWin = null;
 let tray = null;
 let isQuitting = false;
 let saveStateTimer = null;
+let hoverPollTimer = null;
 
 /**
  * 已打开的 Windows 独立桌面便签窗口映射
- * noteId -> { win, noteId, expandedSize: { width, height }, dockedEdge, collapsed, opacity, clickThrough, lastOverlapTargetId }
+ * noteId -> {
+ *   win, noteId,
+ *   expandedSize: { width, height },
+ *   anchorPos: { x, y },
+ *   dockedEdge: 'left' | 'right' | 'top' | 'bottom' | null,
+ *   autoDock: boolean,
+ *   hoverMode: 'always-open' | 'hover-expand',
+ *   collapsed: boolean,
+ *   opacity: number,
+ *   clickThrough: boolean,
+ *   dragging: boolean,
+ *   dragOffset: { dx, dy } | null,
+ *   leaveSince: number | null,
+ *   lastOverlapTargetId: string | null,
+ * }
  */
 const stickyEntries = new Map();
 
-/** 持久化桌面端状态（开机自启外，还记录自动恢复开关与上次存活便签窗口） */
+/** 持久化客户端状态 */
 let desktopState = {
   restoreStickies: true,
+  closeBehavior: 'ask', // 'ask' | 'tray' | 'quit'
   stickies: [],
 };
 
@@ -57,13 +74,15 @@ function loadDesktopState() {
     const raw = fs.readFileSync(getStateFilePath(), 'utf-8');
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
+      const cb = parsed.closeBehavior;
       desktopState = {
         restoreStickies: parsed.restoreStickies !== false,
+        closeBehavior: cb === 'tray' || cb === 'quit' || cb === 'ask' ? cb : 'ask',
         stickies: Array.isArray(parsed.stickies) ? parsed.stickies : [],
       };
     }
   } catch {
-    desktopState = { restoreStickies: true, stickies: [] };
+    desktopState = { restoreStickies: true, closeBehavior: 'ask', stickies: [] };
   }
 }
 
@@ -72,15 +91,15 @@ function persistDesktopStateNow() {
     const list = [];
     for (const entry of stickyEntries.values()) {
       if (entry.win.isDestroyed()) continue;
-      const b = entry.win.getBounds();
       list.push({
         noteId: entry.noteId,
-        x: b.x,
-        y: b.y,
+        x: entry.anchorPos.x,
+        y: entry.anchorPos.y,
         width: entry.expandedSize.width,
         height: entry.expandedSize.height,
         dockedEdge: entry.dockedEdge,
-        collapsed: entry.collapsed,
+        autoDock: entry.autoDock,
+        hoverMode: entry.hoverMode,
         opacity: entry.opacity,
       });
     }
@@ -98,7 +117,7 @@ function schedulePersistDesktopState() {
   saveStateTimer = setTimeout(() => {
     saveStateTimer = null;
     persistDesktopStateNow();
-  }, 220);
+  }, 240);
 }
 
 const MIME_MAP = {
@@ -124,9 +143,7 @@ const AI_PROXY_TARGETS = {
 function resolveWebDistDir() {
   const packaged = path.join(process.resourcesPath || '', 'web-dist');
   if (fs.existsSync(path.join(packaged, 'index.html'))) return packaged;
-  const devDist = path.resolve(__dirname, '../web/dist');
-  if (fs.existsSync(path.join(devDist, 'index.html'))) return devDist;
-  return devDist;
+  return path.resolve(__dirname, '../web/dist');
 }
 
 function resolveIconPath() {
@@ -137,6 +154,10 @@ function resolveIconPath() {
   return undefined;
 }
 
+function getAppOrigin() {
+  return isDevOverride ? new URL(process.env.NUB_APP_URL).origin : localBaseUrl;
+}
+
 /** 启动内置同源 HTTP 服务器（静态文件 + SPA 路由 + AI 反向代理） */
 function startEmbeddedServer() {
   return new Promise((resolve, reject) => {
@@ -145,7 +166,6 @@ function startEmbeddedServer() {
       const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
       const pathname = decodeURIComponent(urlObj.pathname);
 
-      // 1) 同源 AI 反向代理
       const proxyPrefix = Object.keys(AI_PROXY_TARGETS).find((p) => pathname.startsWith(p));
       if (proxyPrefix) {
         if (req.method === 'OPTIONS') {
@@ -183,7 +203,6 @@ function startEmbeddedServer() {
         return;
       }
 
-      // 2) 静态资源 + SPA Fallback
       const safeRel = pathname.replace(/^\/+/, '').replace(/\.\./g, '');
       let filePath = path.join(distDir, safeRel);
       if (!safeRel || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
@@ -201,22 +220,95 @@ function startEmbeddedServer() {
       fs.createReadStream(filePath).pipe(res);
     });
 
-    server.on('error', reject);
-    server.listen(41731, '127.0.0.1', () => {
+    const onListening = () => {
       const addr = server.address();
       staticServer = server;
       resolve(`http://127.0.0.1:${addr.port}`);
+    };
+
+    server.once('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', onListening);
+      } else {
+        reject(err);
+      }
     });
-    server.once('error', () => {
-      server.listen(0, '127.0.0.1', () => {
-        const addr = server.address();
-        staticServer = server;
-        resolve(`http://127.0.0.1:${addr.port}`);
-      });
-    });
+    server.listen(41731, '127.0.0.1', onListening);
   });
 }
 
+// ============================================================================
+// 1. 独立透明悬浮 Alt+Space 搜索窗（绝对不连带呼出主窗口背景）
+// ============================================================================
+function ensureCaptureWindow() {
+  if (captureWin && !captureWin.isDestroyed()) return captureWin;
+
+  const cursor = screen.getCursorScreenPoint();
+  const wa = screen.getDisplayNearestPoint(cursor).workArea;
+  const initW = 700;
+  const initH = 260;
+
+  captureWin = new BrowserWindow({
+    width: initW,
+    height: initH,
+    x: Math.round(wa.x + (wa.width - initW) / 2),
+    y: Math.round(wa.y + Math.max(48, wa.height * 0.14)),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    show: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  captureWin.setAlwaysOnTop(true, 'screen-saver');
+  captureWin.loadURL(`${getAppOrigin()}/widget/capture`);
+
+  // 点击搜索框外部自动隐藏，不干扰主窗口
+  captureWin.on('blur', () => {
+    if (captureWin && !captureWin.isDestroyed() && captureWin.isVisible()) {
+      captureWin.hide();
+    }
+  });
+
+  captureWin.on('closed', () => {
+    captureWin = null;
+  });
+
+  return captureWin;
+}
+
+function toggleCaptureWindow() {
+  const win = ensureCaptureWindow();
+  if (win.isVisible()) {
+    win.hide();
+    return;
+  }
+
+  // 定位到当前鼠标所在显示器水平居中、上方 14% 位置
+  const cursor = screen.getCursorScreenPoint();
+  const wa = screen.getDisplayNearestPoint(cursor).workArea;
+  const b = win.getBounds();
+  const nx = Math.round(wa.x + (wa.width - b.width) / 2);
+  const ny = Math.round(wa.y + Math.max(42, wa.height * 0.12));
+  win.setPosition(nx, ny, false);
+
+  win.show();
+  win.focus();
+  win.webContents.send('nub:capture-focus');
+}
+
+// ============================================================================
+// 2. 主工作台窗口 + 首次关闭询问（隐藏至托盘 vs 退出）
+// ============================================================================
 function createMainWindow() {
   const iconPath = resolveIconPath();
   mainWin = new BrowserWindow({
@@ -239,12 +331,31 @@ function createMainWindow() {
   mainWin.loadURL(targetUrl);
 
   mainWin.on('close', (ev) => {
-    if (!isQuitting && stickyEntries.size > 0 && tray) {
+    if (isQuitting) return;
+    if (desktopState.closeBehavior === 'tray') {
       ev.preventDefault();
       mainWin.hide();
+      return;
     }
+    if (desktopState.closeBehavior === 'ask') {
+      ev.preventDefault();
+      if (!mainWin.isVisible()) mainWin.show();
+      mainWin.focus();
+      mainWin.webContents.send('nub:request-close-dialog');
+      return;
+    }
+    // closeBehavior === 'quit'：保存状态后彻底退出
+    persistDesktopStateNow();
+    isQuitting = true;
+    app.quit();
   });
 }
+
+// ============================================================================
+// 3. 零闪屏、四边吸附、自由拖拽 Windows 桌面 3A 便签管理器
+// ============================================================================
+const STRIP_THICKNESS = 32;
+const TITLE_COLLAPSED_HEIGHT = 46;
 
 function computeOverlapRatio(a, b) {
   const x1 = Math.max(a.x, b.x);
@@ -257,57 +368,131 @@ function computeOverlapRatio(a, b) {
   return minArea > 0 ? inter / minArea : 0;
 }
 
-function applyStickyDockBounds(entry, edge, collapsed) {
+function sendStickyState(entry, extra = {}) {
   if (!entry || entry.win.isDestroyed()) return;
-  const bounds = entry.win.getBounds();
-  const display = screen.getDisplayMatching(bounds);
-  const wa = display.workArea;
-
-  entry.dockedEdge = edge;
-  entry.collapsed = Boolean(edge && collapsed);
-
-  if (!edge) {
-    entry.win.setBounds(
-      {
-        x: Math.max(wa.x + 12, Math.min(wa.x + wa.width - entry.expandedSize.width - 12, bounds.x)),
-        y: Math.max(wa.y + 12, Math.min(wa.y + wa.height - entry.expandedSize.height - 12, bounds.y)),
-        width: entry.expandedSize.width,
-        height: entry.expandedSize.height,
-      },
-      true
-    );
-  } else if (collapsed) {
-    const stripW = 28;
-    const stripH = Math.min(184, Math.max(120, entry.expandedSize.height - 40));
-    if (edge === 'right') {
-      entry.win.setBounds(
-        { x: wa.x + wa.width - stripW, y: bounds.y, width: stripW, height: stripH },
-        true
-      );
-    } else if (edge === 'left') {
-      entry.win.setBounds({ x: wa.x, y: bounds.y, width: stripW, height: stripH }, true);
-    } else if (edge === 'top') {
-      entry.win.setBounds({ x: bounds.x, y: wa.y, width: 170, height: 30 }, true);
-    }
-  } else {
-    const w = entry.expandedSize.width;
-    const h = entry.expandedSize.height;
-    if (edge === 'right') {
-      entry.win.setBounds({ x: wa.x + wa.width - w - 4, y: bounds.y, width: w, height: h }, true);
-    } else if (edge === 'left') {
-      entry.win.setBounds({ x: wa.x + 4, y: bounds.y, width: w, height: h }, true);
-    } else if (edge === 'top') {
-      entry.win.setBounds({ x: bounds.x, y: wa.y + 4, width: w, height: h }, true);
-    }
-  }
-
   entry.win.webContents.send('nub:sticky-state', {
     dockedEdge: entry.dockedEdge,
+    autoDock: entry.autoDock,
+    hoverMode: entry.hoverMode,
     collapsed: entry.collapsed,
     opacity: entry.opacity,
     clickThrough: entry.clickThrough,
+    ...extra,
   });
-  schedulePersistDesktopState();
+}
+
+/** 计算并应用便签精确矩形（始终 animate=false 避免 Windows 透明窗闪屏撕裂） */
+function syncStickyGeometry(entry, collapsed) {
+  if (!entry || entry.win.isDestroyed()) return;
+  const wa = screen.getDisplayMatching(entry.win.getBounds()).workArea;
+  const w = entry.expandedSize.width;
+  const h = entry.expandedSize.height;
+
+  entry.collapsed = Boolean(collapsed);
+
+  let target = null;
+  if (entry.dockedEdge) {
+    // 贴四边吸附模式（上下左右）
+    if (entry.collapsed) {
+      if (entry.dockedEdge === 'right') {
+        const sh = Math.min(180, Math.max(118, h - 36));
+        const sy = Math.max(wa.y + 8, Math.min(wa.y + wa.height - sh - 8, entry.anchorPos.y));
+        target = { x: wa.x + wa.width - STRIP_THICKNESS, y: sy, width: STRIP_THICKNESS, height: sh };
+      } else if (entry.dockedEdge === 'left') {
+        const sh = Math.min(180, Math.max(118, h - 36));
+        const sy = Math.max(wa.y + 8, Math.min(wa.y + wa.height - sh - 8, entry.anchorPos.y));
+        target = { x: wa.x, y: sy, width: STRIP_THICKNESS, height: sh };
+      } else if (entry.dockedEdge === 'top') {
+        const sw = Math.min(200, Math.max(136, w - 40));
+        const sx = Math.max(wa.x + 8, Math.min(wa.x + wa.width - sw - 8, entry.anchorPos.x));
+        target = { x: sx, y: wa.y, width: sw, height: STRIP_THICKNESS };
+      } else if (entry.dockedEdge === 'bottom') {
+        const sw = Math.min(200, Math.max(136, w - 40));
+        const sx = Math.max(wa.x + 8, Math.min(wa.x + wa.width - sw - 8, entry.anchorPos.x));
+        target = { x: sx, y: wa.y + wa.height - STRIP_THICKNESS, width: sw, height: STRIP_THICKNESS };
+      }
+    } else {
+      // 吸附展开态（紧贴对应边缘完整展示）
+      if (entry.dockedEdge === 'right') {
+        const sy = Math.max(wa.y + 6, Math.min(wa.y + wa.height - h - 6, entry.anchorPos.y));
+        target = { x: wa.x + wa.width - w - 4, y: sy, width: w, height: h };
+      } else if (entry.dockedEdge === 'left') {
+        const sy = Math.max(wa.y + 6, Math.min(wa.y + wa.height - h - 6, entry.anchorPos.y));
+        target = { x: wa.x + 4, y: sy, width: w, height: h };
+      } else if (entry.dockedEdge === 'top') {
+        const sx = Math.max(wa.x + 6, Math.min(wa.x + wa.width - w - 6, entry.anchorPos.x));
+        target = { x: sx, y: wa.y + 4, width: w, height: h };
+      } else if (entry.dockedEdge === 'bottom') {
+        const sx = Math.max(wa.x + 6, Math.min(wa.x + wa.width - w - 6, entry.anchorPos.x));
+        target = { x: sx, y: wa.y + wa.height - h - 4, width: w, height: h };
+      }
+    }
+  } else {
+    // 非贴边自由悬浮模式：根据 hoverMode 决定「常开」还是「仅留标题条、鼠标经过自动展开」
+    const sx = Math.max(wa.x + 6, Math.min(wa.x + wa.width - w - 6, entry.anchorPos.x));
+    const sy = Math.max(wa.y + 6, Math.min(wa.y + wa.height - (entry.collapsed ? TITLE_COLLAPSED_HEIGHT : h) - 6, entry.anchorPos.y));
+    target = {
+      x: sx,
+      y: sy,
+      width: w,
+      height: entry.collapsed ? TITLE_COLLAPSED_HEIGHT : h,
+    };
+  }
+
+  if (target) {
+    const cur = entry.win.getBounds();
+    const changed =
+      cur.x !== target.x || cur.y !== target.y || cur.width !== target.width || cur.height !== target.height;
+    if (changed) {
+      entry.win.setBounds(target, false);
+    }
+  }
+  sendStickyState(entry);
+}
+
+/** 主进程统一鼠标悬停轮询（带 220ms 离场防抖 + 14px 安全缓冲区，从数学上根治闪屏抽搐） */
+function ensureHoverPoller() {
+  if (hoverPollTimer) return;
+  hoverPollTimer = setInterval(() => {
+    let anyNeedsWatch = false;
+    const pt = screen.getCursorScreenPoint();
+    const now = Date.now();
+
+    for (const entry of stickyEntries.values()) {
+      if (entry.win.isDestroyed() || entry.dragging) continue;
+      // 贴边吸附时始终支持鼠标靠近展开；非贴边时仅在 hover-expand 模式下自动折叠展开
+      const autoCollapsible = Boolean(entry.dockedEdge) || entry.hoverMode === 'hover-expand';
+      if (!autoCollapsible) continue;
+      anyNeedsWatch = true;
+
+      const b = entry.win.getBounds();
+      const pad = entry.collapsed ? 4 : 16; // 展开态加大缓冲区防止边缘抖动
+      const inside =
+        pt.x >= b.x - pad &&
+        pt.x <= b.x + b.width + pad &&
+        pt.y >= b.y - pad &&
+        pt.y <= b.y + b.height + pad;
+
+      if (inside) {
+        entry.leaveSince = null;
+        if (entry.collapsed) {
+          syncStickyGeometry(entry, false);
+        }
+      } else if (!entry.collapsed) {
+        if (entry.leaveSince === null) {
+          entry.leaveSince = now;
+        } else if (now - entry.leaveSince >= 260) {
+          entry.leaveSince = null;
+          syncStickyGeometry(entry, true);
+        }
+      }
+    }
+
+    if (!anyNeedsWatch && hoverPollTimer) {
+      clearInterval(hoverPollTimer);
+      hoverPollTimer = null;
+    }
+  }, 85);
 }
 
 function unlockAllClickThroughStickies() {
@@ -316,12 +501,11 @@ function unlockAllClickThroughStickies() {
     if (entry.clickThrough) {
       entry.clickThrough = false;
       entry.win.setIgnoreMouseEvents(false);
-      entry.win.webContents.send('nub:sticky-state', { clickThrough: false });
+      sendStickyState(entry);
     }
   }
 }
 
-/** 在 Windows 桌面上创建真正脱离主程序的无边框半透明置顶 3A 任务便签窗口 */
 function createStickyDesktopWindow(url, opts = {}) {
   const noteId = opts.noteId || url;
   const existing = stickyEntries.get(noteId);
@@ -331,20 +515,26 @@ function createStickyDesktopWindow(url, opts = {}) {
       existing.win.setIgnoreMouseEvents(false);
     }
     if (existing.collapsed) {
-      applyStickyDockBounds(existing, existing.dockedEdge, false);
+      syncStickyGeometry(existing, false);
     }
     existing.win.show();
     existing.win.focus();
     return;
   }
 
-  const width = Math.max(260, Math.round(opts.width || 336));
-  const height = Math.max(200, Math.round(opts.height || 268));
+  const width = Math.max(290, Math.round(opts.width || 344));
+  const height = Math.max(220, Math.round(opts.height || 276));
   const primaryWa = screen.getPrimaryDisplay().workArea;
   const cascade = (stickyEntries.size % 5) * 32;
-  const x = typeof opts.x === 'number' ? opts.x : Math.max(primaryWa.x + 24, primaryWa.x + primaryWa.width - width - 28 - cascade);
-  const y = typeof opts.y === 'number' ? opts.y : primaryWa.y + 72 + cascade;
-  const opacity = typeof opts.opacity === 'number' ? Math.max(0.4, Math.min(1, opts.opacity)) : 0.96;
+  const x =
+    typeof opts.x === 'number'
+      ? Math.round(opts.x)
+      : Math.max(primaryWa.x + 24, primaryWa.x + primaryWa.width - width - 36 - cascade);
+  const y =
+    typeof opts.y === 'number'
+      ? Math.round(opts.y)
+      : primaryWa.y + 76 + cascade;
+  const opacity = typeof opts.opacity === 'number' ? Math.max(0.45, Math.min(1, opts.opacity)) : 0.96;
 
   const win = new BrowserWindow({
     width,
@@ -352,12 +542,12 @@ function createStickyDesktopWindow(url, opts = {}) {
     x,
     y,
     minWidth: 26,
-    minHeight: 28,
+    minHeight: 26,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     skipTaskbar: true,
-    resizable: true,
+    resizable: false, // 固定平滑渲染消除 Windows 透明窗边框闪烁
     hasShadow: false,
     backgroundColor: '#00000000',
     webPreferences: {
@@ -375,10 +565,16 @@ function createStickyDesktopWindow(url, opts = {}) {
     win,
     noteId,
     expandedSize: { width, height },
+    anchorPos: { x, y },
     dockedEdge: opts.dockedEdge ?? null,
-    collapsed: Boolean(opts.dockedEdge && opts.collapsed),
+    autoDock: opts.autoDock !== false,
+    hoverMode: opts.hoverMode === 'hover-expand' ? 'hover-expand' : 'always-open',
+    collapsed: false,
     opacity,
     clickThrough: false,
+    dragging: false,
+    dragOffset: null,
+    leaveSince: null,
     lastOverlapTargetId: null,
   };
   stickyEntries.set(noteId, entry);
@@ -386,104 +582,20 @@ function createStickyDesktopWindow(url, opts = {}) {
   win.webContents.once('did-finish-load', () => {
     if (win.isDestroyed()) return;
     if (entry.dockedEdge) {
-      applyStickyDockBounds(entry, entry.dockedEdge, entry.collapsed);
+      syncStickyGeometry(entry, true);
+      ensureHoverPoller();
+    } else if (entry.hoverMode === 'hover-expand') {
+      syncStickyGeometry(entry, false);
+      ensureHoverPoller();
     } else {
-      win.webContents.send('nub:sticky-state', {
-        dockedEdge: null,
-        collapsed: false,
-        opacity: entry.opacity,
-        clickThrough: false,
-      });
-    }
-  });
-
-  win.on('resize', () => {
-    if (entry.collapsed || win.isDestroyed()) return;
-    const b = win.getBounds();
-    if (b.width >= 240 && b.height >= 180) {
-      entry.expandedSize = { width: b.width, height: b.height };
-      schedulePersistDesktopState();
-    }
-  });
-
-  win.on('move', () => {
-    if (entry.collapsed || win.isDestroyed()) return;
-    const myBounds = win.getBounds();
-    let bestTargetId = null;
-    let bestRatio = 0;
-
-    for (const [otherId, other] of stickyEntries.entries()) {
-      if (otherId === noteId || other.win.isDestroyed() || other.collapsed) continue;
-      const ratio = computeOverlapRatio(myBounds, other.win.getBounds());
-      if (ratio > 0.24 && ratio > bestRatio) {
-        bestRatio = ratio;
-        bestTargetId = otherId;
-      }
-    }
-
-    if (entry.lastOverlapTargetId !== bestTargetId) {
-      if (entry.lastOverlapTargetId) {
-        const prevTarget = stickyEntries.get(entry.lastOverlapTargetId);
-        if (prevTarget && !prevTarget.win.isDestroyed()) {
-          prevTarget.win.webContents.send('nub:sticky-state', { mergeHover: false });
-        }
-      }
-      if (bestTargetId) {
-        const nextTarget = stickyEntries.get(bestTargetId);
-        if (nextTarget && !nextTarget.win.isDestroyed()) {
-          nextTarget.win.webContents.send('nub:sticky-state', { mergeHover: true });
-        }
-      }
-      entry.lastOverlapTargetId = bestTargetId;
-    }
-  });
-
-  win.on('moved', () => {
-    if (entry.collapsed || win.isDestroyed()) return;
-
-    // 1) 优先检测窗口拖拽合并
-    if (entry.lastOverlapTargetId) {
-      const targetId = entry.lastOverlapTargetId;
-      entry.lastOverlapTargetId = null;
-      const target = stickyEntries.get(targetId);
-      if (target && !target.win.isDestroyed()) {
-        target.win.webContents.send('nub:sticky-state', { mergeHover: false });
-        target.win.webContents.send('nub:sticky-merge', { sourceId: noteId, targetId });
-        if (mainWin && !mainWin.isDestroyed()) {
-          mainWin.webContents.send('nub:sticky-merge', { sourceId: noteId, targetId });
-        }
-        setTimeout(() => {
-          if (!win.isDestroyed()) win.close();
-        }, 120);
-        return;
-      }
-    }
-
-    // 2) 检测 Windows 屏幕左/右/顶边缘自动吸边隐藏
-    const b = win.getBounds();
-    const wa = screen.getDisplayMatching(b).workArea;
-    if (b.x + b.width >= wa.x + wa.width - 14) {
-      applyStickyDockBounds(entry, 'right', true);
-    } else if (b.x <= wa.x + 14) {
-      applyStickyDockBounds(entry, 'left', true);
-    } else if (b.y <= wa.y + 10) {
-      applyStickyDockBounds(entry, 'top', true);
-    } else {
-      if (entry.dockedEdge) {
-        entry.dockedEdge = null;
-        entry.collapsed = false;
-        win.webContents.send('nub:sticky-state', { dockedEdge: null, collapsed: false });
-      }
-      schedulePersistDesktopState();
+      sendStickyState(entry);
     }
   });
 
   win.on('closed', () => {
     if (entry.lastOverlapTargetId) {
       const t = stickyEntries.get(entry.lastOverlapTargetId);
-      if (t && !t.win.isDestroyed()) {
-        t.win.webContents.send('nub:sticky-state', { mergeHover: false });
-      }
+      if (t && !t.win.isDestroyed()) sendStickyState(t, { mergeHover: false });
     }
     stickyEntries.delete(noteId);
     if (!isQuitting) schedulePersistDesktopState();
@@ -492,12 +604,126 @@ function createStickyDesktopWindow(url, opts = {}) {
   schedulePersistDesktopState();
 }
 
-/** 启动时自动恢复上次存活的 Windows 桌面便签窗口 */
+/** 自定义精准拖动开始 / 移动 / 松手（完全替代不稳定的系统 drag，零抖动不吞双击） */
+function handleStickyDragStart(noteId) {
+  const entry = stickyEntries.get(noteId);
+  if (!entry || entry.win.isDestroyed()) return;
+  const cursor = screen.getCursorScreenPoint();
+  const cur = entry.win.getBounds();
+
+  // 如果当前处于贴边或收起态，开始拖动瞬间立即还原为完整尺寸并把光标保持在顶栏
+  if (entry.collapsed || entry.dockedEdge) {
+    entry.dockedEdge = null;
+    entry.collapsed = false;
+    const nx = Math.round(cursor.x - entry.expandedSize.width / 2);
+    const ny = Math.round(cursor.y - 20);
+    entry.anchorPos = { x: nx, y: ny };
+    entry.win.setBounds({ x: nx, y: ny, width: entry.expandedSize.width, height: entry.expandedSize.height }, false);
+    sendStickyState(entry);
+    entry.dragOffset = { dx: cursor.x - nx, dy: cursor.y - ny };
+  } else {
+    entry.dragOffset = { dx: cursor.x - cur.x, dy: cursor.y - cur.y };
+  }
+
+  entry.dragging = true;
+  entry.leaveSince = null;
+}
+
+function handleStickyDragMove(noteId) {
+  const entry = stickyEntries.get(noteId);
+  if (!entry || !entry.dragging || !entry.dragOffset || entry.win.isDestroyed()) return;
+  const cursor = screen.getCursorScreenPoint();
+  const nx = Math.round(cursor.x - entry.dragOffset.dx);
+  const ny = Math.round(cursor.y - entry.dragOffset.dy);
+  entry.anchorPos = { x: nx, y: ny };
+  entry.win.setPosition(nx, ny, false);
+
+  // 实时检测与其他桌面便签的重叠合并预览
+  const myBounds = { x: nx, y: ny, width: entry.expandedSize.width, height: entry.expandedSize.height };
+  let bestTargetId = null;
+  let bestRatio = 0;
+  for (const [otherId, other] of stickyEntries.entries()) {
+    if (otherId === noteId || other.win.isDestroyed() || other.collapsed) continue;
+    const ratio = computeOverlapRatio(myBounds, other.win.getBounds());
+    if (ratio > 0.24 && ratio > bestRatio) {
+      bestRatio = ratio;
+      bestTargetId = otherId;
+    }
+  }
+
+  if (entry.lastOverlapTargetId !== bestTargetId) {
+    if (entry.lastOverlapTargetId) {
+      const prev = stickyEntries.get(entry.lastOverlapTargetId);
+      if (prev && !prev.win.isDestroyed()) sendStickyState(prev, { mergeHover: false });
+    }
+    if (bestTargetId) {
+      const next = stickyEntries.get(bestTargetId);
+      if (next && !next.win.isDestroyed()) sendStickyState(next, { mergeHover: true });
+    }
+    entry.lastOverlapTargetId = bestTargetId;
+  }
+}
+
+function handleStickyDragEnd(noteId) {
+  const entry = stickyEntries.get(noteId);
+  if (!entry || !entry.dragging || entry.win.isDestroyed()) return;
+  entry.dragging = false;
+  entry.dragOffset = null;
+
+  // 1) 优先处理两便签拖拽合并
+  if (entry.lastOverlapTargetId) {
+    const targetId = entry.lastOverlapTargetId;
+    entry.lastOverlapTargetId = null;
+    const target = stickyEntries.get(targetId);
+    if (target && !target.win.isDestroyed()) {
+      sendStickyState(target, { mergeHover: false });
+      target.win.webContents.send('nub:sticky-merge', { sourceId: noteId, targetId });
+      if (mainWin && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('nub:sticky-merge', { sourceId: noteId, targetId });
+      }
+      setTimeout(() => {
+        if (!entry.win.isDestroyed()) entry.win.close();
+      }, 120);
+      return;
+    }
+  }
+
+  // 2) 开启了边缘自动吸附隐藏时，检测 Windows 上下左右四条屏幕边缘
+  const b = entry.win.getBounds();
+  entry.anchorPos = { x: b.x, y: b.y };
+
+  if (entry.autoDock) {
+    const wa = screen.getDisplayMatching(b).workArea;
+    const THRESH = 20;
+    let edge = null;
+    if (b.x <= wa.x + THRESH) edge = 'left';
+    else if (b.x + b.width >= wa.x + wa.width - THRESH) edge = 'right';
+    else if (b.y <= wa.y + THRESH) edge = 'top';
+    else if (b.y + b.height >= wa.y + wa.height - THRESH) edge = 'bottom';
+
+    if (edge) {
+      entry.dockedEdge = edge;
+      // 吸附就位但保持展开直到鼠标移开后由统一防抖轮询平滑收起（绝不松手瞬间抽搐！）
+      syncStickyGeometry(entry, false);
+      ensureHoverPoller();
+      schedulePersistDesktopState();
+      return;
+    }
+  }
+
+  entry.dockedEdge = null;
+  if (entry.hoverMode === 'hover-expand') {
+    ensureHoverPoller();
+  }
+  sendStickyState(entry);
+  schedulePersistDesktopState();
+}
+
 function restoreSavedStickyWindows() {
   if (!desktopState.restoreStickies || !Array.isArray(desktopState.stickies) || desktopState.stickies.length === 0) {
     return;
   }
-  const origin = isDevOverride ? new URL(process.env.NUB_APP_URL).origin : localBaseUrl;
+  const origin = getAppOrigin();
   for (const st of desktopState.stickies) {
     if (!st?.noteId) continue;
     const url = `${origin}/widget/sticky/${encodeURIComponent(st.noteId)}`;
@@ -508,7 +734,8 @@ function restoreSavedStickyWindows() {
       width: st.width,
       height: st.height,
       dockedEdge: st.dockedEdge ?? null,
-      collapsed: Boolean(st.collapsed),
+      autoDock: st.autoDock !== false,
+      hoverMode: st.hoverMode ?? 'always-open',
       opacity: st.opacity ?? 0.96,
     });
   }
@@ -533,22 +760,15 @@ function setupTray() {
         },
       },
       {
-        label: '极速记录 (Alt + Space)',
-        click: () => {
-          if (!mainWin || mainWin.isDestroyed()) createMainWindow();
-          mainWin.show();
-          mainWin.focus();
-          mainWin.webContents.executeJavaScript(
-            `window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', altKey: true }))`
-          );
-        },
+        label: '独立极速记录 (Alt + Space)',
+        click: () => toggleCaptureWindow(),
       },
       {
         label: '显示所有桌面便签',
         click: () => {
           for (const entry of stickyEntries.values()) {
             if (!entry.win.isDestroyed()) {
-              if (entry.collapsed) applyStickyDockBounds(entry, entry.dockedEdge, false);
+              if (entry.collapsed) syncStickyGeometry(entry, false);
               entry.win.show();
             }
           }
@@ -603,46 +823,91 @@ if (!gotLock) {
     createMainWindow();
     setupTray();
 
-    // 延迟 700ms 待主窗完成初始化后自动恢复上次打开的桌面便签
-    setTimeout(() => restoreSavedStickyWindows(), 700);
+    // 预热独立的透明 Alt+Space 搜索框（隐藏状态，首次按 Alt+Space 毫秒级弹出且绝不带出主软件背景）
+    setTimeout(() => ensureCaptureWindow(), 500);
+    setTimeout(() => restoreSavedStickyWindows(), 750);
 
-    // 全局 Alt+Space 唤醒快记浮窗
+    // 全局 Alt+Space：只呼出独立的透明搜索框（带站立的 Nub 字母 N 机器人），绝不唤醒主窗口！
     globalShortcut.register('Alt+Space', () => {
-      if (!mainWin || mainWin.isDestroyed()) createMainWindow();
-      mainWin.show();
-      mainWin.focus();
-      mainWin.webContents.executeJavaScript(
-        `window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', altKey: true }))`
-      );
+      toggleCaptureWindow();
     });
 
-    // 全局 Alt+Shift+L 一键解除所有桌面便签点击穿透锁定
+    // 全局 Alt+Shift+L 一键解除所有便签穿透锁定
     globalShortcut.register('Alt+Shift+L', () => {
       unlockAllClickThroughStickies();
     });
 
+    // ===== 独立搜索窗 IPC =====
+    ipcMain.on('nub:toggle-capture', () => toggleCaptureWindow());
+    ipcMain.on('nub:hide-capture', () => {
+      if (captureWin && !captureWin.isDestroyed()) captureWin.hide();
+    });
+    ipcMain.on('nub:resize-capture', (_ev, { width, height }) => {
+      if (!captureWin || captureWin.isDestroyed()) return;
+      const cur = captureWin.getBounds();
+      const nw = Math.max(540, Math.min(880, Math.round(width || cur.width)));
+      const nh = Math.max(200, Math.min(720, Math.round(height || cur.height)));
+      if (Math.abs(cur.width - nw) > 2 || Math.abs(cur.height - nh) > 2) {
+        const wa = screen.getDisplayMatching(cur).workArea;
+        const nx = Math.round(wa.x + (wa.width - nw) / 2);
+        captureWin.setBounds({ x: nx, y: cur.y, width: nw, height: nh }, false);
+      }
+    });
+
+    // ===== 桌面便签 IPC =====
     ipcMain.on('nub:open-sticky', (_ev, payload) => {
       createStickyDesktopWindow(payload.url, payload.opts);
+    });
+    ipcMain.on('nub:sticky-drag-start', (_ev, { noteId }) => handleStickyDragStart(noteId));
+    ipcMain.on('nub:sticky-drag-move', (_ev, { noteId }) => handleStickyDragMove(noteId));
+    ipcMain.on('nub:sticky-drag-end', (_ev, { noteId }) => handleStickyDragEnd(noteId));
+
+    ipcMain.on('nub:sticky-auto-dock', (_ev, { noteId, enabled }) => {
+      const entry = stickyEntries.get(noteId);
+      if (!entry || entry.win.isDestroyed()) return;
+      entry.autoDock = Boolean(enabled);
+      if (!entry.autoDock && entry.dockedEdge) {
+        entry.dockedEdge = null;
+        syncStickyGeometry(entry, false);
+      } else {
+        sendStickyState(entry);
+      }
+      schedulePersistDesktopState();
+    });
+
+    ipcMain.on('nub:sticky-hover-mode', (_ev, { noteId, mode }) => {
+      const entry = stickyEntries.get(noteId);
+      if (!entry || entry.win.isDestroyed()) return;
+      entry.hoverMode = mode === 'hover-expand' ? 'hover-expand' : 'always-open';
+      if (entry.hoverMode === 'always-open' && !entry.dockedEdge) {
+        syncStickyGeometry(entry, false);
+      } else {
+        if (entry.hoverMode === 'hover-expand') ensureHoverPoller();
+        sendStickyState(entry);
+      }
+      schedulePersistDesktopState();
     });
 
     ipcMain.on('nub:dock-sticky', (_ev, { noteId, edge }) => {
       const entry = stickyEntries.get(noteId);
-      if (entry) applyStickyDockBounds(entry, edge, Boolean(edge));
-    });
-
-    ipcMain.on('nub:peek-sticky', (_ev, { noteId, expanded }) => {
-      const entry = stickyEntries.get(noteId);
-      if (entry && entry.dockedEdge) {
-        applyStickyDockBounds(entry, entry.dockedEdge, !expanded);
+      if (!entry || entry.win.isDestroyed()) return;
+      entry.dockedEdge = edge || null;
+      if (entry.dockedEdge) {
+        syncStickyGeometry(entry, true);
+        ensureHoverPoller();
+      } else {
+        syncStickyGeometry(entry, false);
       }
+      schedulePersistDesktopState();
     });
 
     ipcMain.on('nub:opacity-sticky', (_ev, { noteId, opacity }) => {
       const entry = stickyEntries.get(noteId);
       if (!entry || entry.win.isDestroyed()) return;
-      const val = Math.max(0.4, Math.min(1, Number(opacity) || 0.96));
+      const val = Math.max(0.45, Math.min(1, Number(opacity) || 0.96));
       entry.opacity = val;
       entry.win.setOpacity(val);
+      sendStickyState(entry);
       schedulePersistDesktopState();
     });
 
@@ -651,17 +916,33 @@ if (!gotLock) {
       if (!entry || entry.win.isDestroyed()) return;
       entry.clickThrough = Boolean(locked);
       entry.win.setIgnoreMouseEvents(entry.clickThrough, { forward: true });
-      entry.win.webContents.send('nub:sticky-state', { clickThrough: entry.clickThrough });
+      sendStickyState(entry);
     });
 
     ipcMain.on('nub:close-sticky', (_ev, { noteId }) => {
       const entry = stickyEntries.get(noteId);
-      if (entry && !entry.win.isDestroyed()) {
-        entry.win.close();
+      if (entry && !entry.win.isDestroyed()) entry.win.close();
+    });
+
+    // ===== 主窗口首次关闭弹窗决议 IPC =====
+    ipcMain.on('nub:request-main-close', () => {
+      if (mainWin && !mainWin.isDestroyed()) mainWin.close();
+    });
+    ipcMain.on('nub:resolve-close-action', (_ev, { action, remember }) => {
+      if (remember && (action === 'tray' || action === 'quit')) {
+        desktopState.closeBehavior = action;
+        persistDesktopStateNow();
+      }
+      if (action === 'tray') {
+        if (mainWin && !mainWin.isDestroyed()) mainWin.hide();
+      } else {
+        persistDesktopStateNow();
+        isQuitting = true;
+        app.quit();
       }
     });
 
-    // 客户端设置查询与修改 IPC
+    // ===== 客户端设置与更新检查 IPC =====
     ipcMain.handle('nub:get-desktop-settings', () => {
       let autoLaunch = false;
       try {
@@ -672,6 +953,7 @@ if (!gotLock) {
       return {
         autoLaunch,
         restoreStickies: desktopState.restoreStickies,
+        closeBehavior: desktopState.closeBehavior,
         appVersion: app.getVersion(),
       };
     });
@@ -689,6 +971,15 @@ if (!gotLock) {
       desktopState.restoreStickies = Boolean(enabled);
       persistDesktopStateNow();
       return { ok: true, restoreStickies: desktopState.restoreStickies };
+    });
+
+    ipcMain.handle('nub:set-close-behavior', (_ev, behavior) => {
+      if (behavior === 'ask' || behavior === 'tray' || behavior === 'quit') {
+        desktopState.closeBehavior = behavior;
+        persistDesktopStateNow();
+        return { ok: true, closeBehavior: desktopState.closeBehavior };
+      }
+      return { ok: false };
     });
 
     ipcMain.handle('nub:check-updates', async () => {
@@ -721,6 +1012,7 @@ if (!gotLock) {
   app.on('before-quit', () => {
     persistDesktopStateNow();
     isQuitting = true;
+    if (hoverPollTimer) clearInterval(hoverPollTimer);
   });
 
   app.on('will-quit', () => {

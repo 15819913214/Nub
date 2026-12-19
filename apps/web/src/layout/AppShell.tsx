@@ -97,13 +97,55 @@ export const AppShell: React.FC = () => {
     title: string;
   } | null>(null);
 
+  // 首次点击 × 关闭主窗口时的托盘询问弹窗状态
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closeRemember, setCloseRemember] = useState(true);
+
   const shellRef = useRef<HTMLDivElement>(null);
   const lastTaskIdRef = useRef<string | null>(null);
   if (selectedTaskId) lastTaskIdRef.current = selectedTaskId;
 
-  // 双程开关动画控制：新建文件夹弹窗 + 右侧详情抽屉
+  // 双程开关动画控制：新建文件夹弹窗 + 右侧详情抽屉 + 首次关闭确认弹窗
   const folderModalAnim = useAnimatedPresence(newFolderModal, 195);
   const detailDrawerAnim = useAnimatedPresence(Boolean(selectedTaskId), 195);
+  const closeModalAnim = useAnimatedPresence(closeConfirmOpen, 195);
+
+  // 订阅 Electron 主进程首次关闭询问请求（点右上角 × 时决定隐藏到托盘还是彻底退出）
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        nubDesktop?: { onCloseConfirmRequest?: (cb: () => void) => () => void };
+      }
+    ).nubDesktop;
+    if (!bridge?.onCloseConfirmRequest) return;
+    return bridge.onCloseConfirmRequest(() => {
+      setCloseRemember(true);
+      setCloseConfirmOpen(true);
+    });
+  }, []);
+
+  const handleResolveClose = (action: 'tray' | 'quit') => {
+    setCloseConfirmOpen(false);
+    const bridge = (
+      window as unknown as {
+        nubDesktop?: { resolveCloseAction?: (a: 'tray' | 'quit', remember: boolean) => void };
+      }
+    ).nubDesktop;
+    bridge?.resolveCloseAction?.(action, closeRemember);
+  };
+
+  const triggerQuickCapture = () => {
+    const bridge = (
+      window as unknown as {
+        nubDesktop?: { isNative?: boolean; toggleCaptureWindow?: () => void };
+      }
+    ).nubDesktop;
+    if (bridge?.isNative && bridge.toggleCaptureWindow) {
+      bridge.toggleCaptureWindow();
+    } else {
+      setQuickCaptureOpen(true);
+    }
+  };
 
   const isDarkActive =
     snapshot.prefs.color_scheme === 'dark' ||
@@ -281,11 +323,11 @@ export const AppShell: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Alt+Space 极简快速呼出入口（光棱按钮） */}
+                {/* Alt+Space 极简快速呼出入口（光棱按钮：桌面端呼出独立透明搜索窗） */}
                 <button
                   type="button"
                   data-tour="quick-capture"
-                  onClick={() => setQuickCaptureOpen(true)}
+                  onClick={triggerQuickCapture}
                   className="nub-btn-prism w-full justify-between px-3 py-2 text-xs"
                 >
                   <span className="inline-flex items-center gap-1.5">
@@ -767,6 +809,85 @@ export const AppShell: React.FC = () => {
               <ExternalLink size={14} style={{ color: 'var(--primary)' }} />
               <span>{listCtxMenu.kind === 'calendar' ? '创建 Windows 桌面悬浮日历' : '创建 Windows 桌面 3A 便签'}</span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 首次关闭主窗口确认弹窗（隐藏到系统托盘 vs 退出） ==================== */}
+      {closeModalAnim.mounted && (
+        <div
+          className={`fixed inset-0 z-[150] flex items-center justify-center bg-black/45 p-4 ${
+            closeModalAnim.state === 'enter' ? 'nub-backdrop-in' : 'nub-backdrop-out'
+          }`}
+          onClick={() => setCloseConfirmOpen(false)}
+        >
+          <div
+            className={`w-full max-w-[420px] p-6 space-y-4 nub-dialog-frame ${
+              closeModalAnim.state === 'enter' ? 'nub-modal-in' : 'nub-modal-out'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold">关闭 Nub 主窗口</h3>
+              <button
+                type="button"
+                onClick={() => setCloseConfirmOpen(false)}
+                className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--hover-tint)] cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+              请选择点击关闭按钮时的默认动作（后续可随时在「设置 → 关于 Nub」中更改）：
+            </p>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => handleResolveClose('tray')}
+                className="w-full text-left p-3.5 rounded-2xl border transition-all cursor-pointer hover:border-[var(--primary)]"
+                style={{
+                  background: 'color-mix(in srgb, var(--primary) 8%, var(--surface-low))',
+                  borderColor: 'color-mix(in srgb, var(--primary) 40%, transparent)',
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold" style={{ color: 'var(--primary)' }}>
+                    隐藏到任务栏托盘（推荐）
+                  </span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}>
+                    后台常驻
+                  </span>
+                </div>
+                <p className="text-[11.5px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
+                  保留 Windows 桌面 3A 便签与全局 Alt+Space 独立快记，双击右下角托盘图标秒回主窗口
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleResolveClose('quit')}
+                className="w-full text-left p-3.5 rounded-2xl border transition-all cursor-pointer hover:border-[var(--error)]"
+                style={{
+                  background: 'var(--surface-low)',
+                  borderColor: 'var(--outline-variant)',
+                }}
+              >
+                <div className="text-sm font-semibold">直接退出软件</div>
+                <p className="text-[11.5px] mt-1" style={{ color: 'var(--on-surface-variant)' }}>
+                  保存当前所有待办与便签状态后，完全关闭 Nub 程序
+                </p>
+              </button>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs cursor-pointer pt-1" style={{ color: 'var(--on-surface-variant)' }}>
+              <input
+                type="checkbox"
+                checked={closeRemember}
+                onChange={(e) => setCloseRemember(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[var(--primary)] cursor-pointer"
+              />
+              <span>记住我的选择，下次点击关闭按钮不再询问</span>
+            </label>
           </div>
         </div>
       )}

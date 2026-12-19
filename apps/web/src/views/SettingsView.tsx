@@ -21,6 +21,15 @@ import {
   type ThemeKind,
 } from '@nub/core';
 import { sha256Hex, useNub } from '../store/NubContext';
+import {
+  CAPTURE_STYLE_PRESETS,
+  DEFAULT_CAPTURE_STYLE,
+  loadCaptureStyle,
+  saveCaptureStyle,
+  type CaptureStylePreset,
+  type QuickCaptureStyleConfig,
+} from '../store/captureStyle';
+import { NubMascot } from '../landing/NubMascot';
 import { WEB_AI_PRESETS, testBrowserAiConfig } from '../services/aiClient';
 import { resolveFolderHex } from '../theme/engine';
 
@@ -28,6 +37,7 @@ type SettingsTab =
   | 'storage'
   | 'log'
   | 'appearance'
+  | 'capture'
   | 'lists'
   | 'tags'
   | 'reminders'
@@ -103,6 +113,7 @@ export const SettingsView: React.FC = () => {
     setActivePluginPage,
     setActiveView,
     setOnboardingOpen,
+    setQuickCaptureOpen,
   } = useNub();
 
   const [tab, setTab] = useState<SettingsTab>('appearance');
@@ -140,20 +151,36 @@ export const SettingsView: React.FC = () => {
   const [newPin, setNewPin] = useState('');
   const [generatedRecovery, setGeneratedRecovery] = useState<string | null>(null);
 
-  // 原生 Windows 客户端设置状态（开机自启 / 自动恢复桌面便签 / 版本更新检查）
+  // 原生 Windows 客户端设置状态（开机自启 / 自动恢复桌面便签 / 关闭按钮策略 / 版本更新检查）
   const [desktopBridgeReady, setDesktopBridgeReady] = useState(false);
   const [autoLaunch, setAutoLaunch] = useState(false);
   const [restoreStickies, setRestoreStickies] = useState(true);
+  const [closeBehavior, setCloseBehavior] = useState<'ask' | 'tray' | 'quit'>('ask');
   const [appVersion, setAppVersion] = useState('1.0.0');
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  // Alt+Space 快记浮窗自由样式调试状态
+  const [captureStyle, setCaptureStyle] = useState<QuickCaptureStyleConfig>(() => loadCaptureStyle());
+  const updateCaptureStyle = (patch: Partial<QuickCaptureStyleConfig>) => {
+    setCaptureStyle((prev) => {
+      const next = { ...prev, ...patch };
+      saveCaptureStyle(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const bridge = (
       window as unknown as {
         nubDesktop?: {
           isNative?: boolean;
-          getDesktopSettings?: () => Promise<{ autoLaunch: boolean; restoreStickies: boolean; appVersion: string }>;
+          getDesktopSettings?: () => Promise<{
+            autoLaunch: boolean;
+            restoreStickies: boolean;
+            closeBehavior?: 'ask' | 'tray' | 'quit';
+            appVersion: string;
+          }>;
         };
       }
     ).nubDesktop;
@@ -164,6 +191,9 @@ export const SettingsView: React.FC = () => {
       .then((st) => {
         setAutoLaunch(Boolean(st.autoLaunch));
         setRestoreStickies(st.restoreStickies !== false);
+        if (st.closeBehavior === 'ask' || st.closeBehavior === 'tray' || st.closeBehavior === 'quit') {
+          setCloseBehavior(st.closeBehavior);
+        }
         if (st.appVersion) setAppVersion(st.appVersion);
       })
       .catch(() => {});
@@ -195,6 +225,7 @@ export const SettingsView: React.FC = () => {
     { id: 'storage', label: '本机与同步', icon: <HardDrive size={16} /> },
     { id: 'log', label: '改动记录', icon: <History size={16} /> },
     { id: 'appearance', label: '外观主题', icon: <Palette size={16} /> },
+    { id: 'capture', label: '快记浮窗', icon: <Sparkles size={16} /> },
     { id: 'lists', label: '列表和添加', icon: <SlidersHorizontal size={16} /> },
     { id: 'tags', label: '标签管理', icon: <Tag size={16} /> },
     { id: 'reminders', label: '默认提醒', icon: <Bell size={16} /> },
@@ -1344,6 +1375,225 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
             </div>
           )}
 
+          {/* ==================== 3.5 Alt+Space 快记浮窗样式自由调试 ==================== */}
+          {tab === 'capture' && (
+            <div className="space-y-4">
+              {/* 实时交互式视觉预览舞台（含站立在搜索框上的 Nub 字母 N 机器人） */}
+              <div
+                className="nub-card nub-glass-card p-6 space-y-3 overflow-hidden"
+                style={{
+                  background:
+                    'radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 60%), var(--surface-low)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-bold">Alt + Space 独立搜索框实时预览</div>
+                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                      在 Windows 客户端全局按 Alt + Space 只呼出此独立透明搜索框，不连带主窗口背景
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updateCaptureStyle(DEFAULT_CAPTURE_STYLE)}
+                      className="nub-btn-glass h-8 px-3 text-xs font-medium"
+                    >
+                      恢复默认
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const bridge = (
+                          window as unknown as {
+                            nubDesktop?: { isNative?: boolean; toggleCaptureWindow?: () => void };
+                          }
+                        ).nubDesktop;
+                        if (bridge?.isNative && bridge.toggleCaptureWindow) {
+                          bridge.toggleCaptureWindow();
+                        } else {
+                          setQuickCaptureOpen(true);
+                        }
+                      }}
+                      className="nub-btn-prism h-8 px-3.5 text-xs"
+                    >
+                      立即呼出体验
+                    </button>
+                  </div>
+                </div>
+
+                {/* 预览框体 */}
+                <div className="pt-4 pb-2 flex justify-center">
+                  <div
+                    className="relative w-full transition-all"
+                    style={{
+                      maxWidth: Math.min(540, captureStyle.width * 0.82),
+                      paddingTop: captureStyle.showMascot ? Math.round(captureStyle.mascotSize * 0.85) : 4,
+                    }}
+                  >
+                    {captureStyle.showMascot && (
+                      <div className="absolute left-6 top-0 z-20">
+                        <NubMascot size={Math.round(captureStyle.mascotSize * 0.85)} mood="happy" bubblePlacement="none" />
+                      </div>
+                    )}
+                    <div
+                      className="p-3.5 transition-all"
+                      style={{
+                        background: CAPTURE_STYLE_PRESETS[captureStyle.preset].bg(captureStyle.opacity),
+                        color: CAPTURE_STYLE_PRESETS[captureStyle.preset].text,
+                        borderRadius: captureStyle.radius,
+                        border: CAPTURE_STYLE_PRESETS[captureStyle.preset].border,
+                        boxShadow: CAPTURE_STYLE_PRESETS[captureStyle.preset].shadow,
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span style={{ fontSize: captureStyle.fontSize, opacity: 0.7 }}>
+                          快速记下待办事项…（可粘贴截图 / 文件）
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span
+                            className="px-2.5 py-1 rounded-full text-[11px] font-medium"
+                            style={{ background: 'var(--primary)', color: 'var(--on-primary)' }}
+                          >
+                            ✦ AI 润色
+                          </span>
+                          <span
+                            className="px-2.5 py-1 rounded-full text-[11px]"
+                            style={{ background: CAPTURE_STYLE_PRESETS[captureStyle.preset].chipBg }}
+                          >
+                            根目录
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 风格主题选择 */}
+              <div className="nub-card nub-glass-card p-5 space-y-4">
+                <div className="text-xs font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
+                  预设风格材质
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {(Object.keys(CAPTURE_STYLE_PRESETS) as CaptureStylePreset[]).map((pid) => {
+                    const p = CAPTURE_STYLE_PRESETS[pid];
+                    const active = captureStyle.preset === pid;
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        onClick={() => updateCaptureStyle({ preset: pid })}
+                        className="text-left p-3 rounded-2xl border cursor-pointer transition-all"
+                        style={{
+                          background: active ? 'var(--primary-container)' : 'var(--surface-low)',
+                          borderColor: active ? 'var(--primary)' : 'var(--outline-variant)',
+                        }}
+                      >
+                        <div className="text-xs font-bold">{p.name}</div>
+                        <div className="text-[10.5px] mt-1 leading-snug" style={{ color: 'var(--on-surface-variant)' }}>
+                          {p.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* 精细参数滑块调试 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="font-medium">搜索框宽度</span>
+                      <span className="font-mono tabular-nums" style={{ color: 'var(--primary)' }}>{captureStyle.width} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={520}
+                      max={820}
+                      step={10}
+                      value={captureStyle.width}
+                      onChange={(e) => updateCaptureStyle({ width: Number(e.target.value) })}
+                      className="w-full accent-[var(--primary)] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="font-medium">边框圆角弧度</span>
+                      <span className="font-mono tabular-nums" style={{ color: 'var(--primary)' }}>{captureStyle.radius} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={12}
+                      max={34}
+                      value={captureStyle.radius}
+                      onChange={(e) => updateCaptureStyle({ radius: Number(e.target.value) })}
+                      className="w-full accent-[var(--primary)] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="font-medium">背景不透明度</span>
+                      <span className="font-mono tabular-nums" style={{ color: 'var(--primary)' }}>{Math.round(captureStyle.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={68}
+                      max={100}
+                      value={Math.round(captureStyle.opacity * 100)}
+                      onChange={(e) => updateCaptureStyle({ opacity: Number(e.target.value) / 100 })}
+                      className="w-full accent-[var(--primary)] cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="font-medium">输入文字大小</span>
+                      <span className="font-mono tabular-nums" style={{ color: 'var(--primary)' }}>{captureStyle.fontSize} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={14}
+                      max={18}
+                      value={captureStyle.fontSize}
+                      onChange={(e) => updateCaptureStyle({ fontSize: Number(e.target.value) })}
+                      className="w-full accent-[var(--primary)] cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                {/* 搜索框顶部的 Nub 字母 N 机器人开关与大小 */}
+                <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-4" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={captureStyle.showMascot}
+                      onChange={(e) => updateCaptureStyle({ showMascot: e.target.checked })}
+                      className="w-4 h-4 accent-[var(--primary)] cursor-pointer"
+                    />
+                    <span>在呼出的搜索框上方站立 Nub 字母 N 机器人</span>
+                  </label>
+
+                  {captureStyle.showMascot && (
+                    <label className="flex items-center gap-2 text-xs min-w-[200px]">
+                      <span>机器人大小</span>
+                      <input
+                        type="range"
+                        min={56}
+                        max={96}
+                        value={captureStyle.mascotSize}
+                        onChange={(e) => updateCaptureStyle({ mascotSize: Number(e.target.value) })}
+                        className="flex-1 accent-[var(--primary)] cursor-pointer"
+                      />
+                      <span className="font-mono w-9 text-right" style={{ color: 'var(--primary)' }}>{captureStyle.mascotSize}</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ==================== 11. 关于 Nub 与客户端行为 ==================== */}
           {tab === 'about' && (
             <div className="space-y-4 text-sm">
@@ -1417,6 +1667,51 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                     className="w-4 h-4 accent-[var(--primary)] cursor-pointer disabled:opacity-40"
                   />
                 </label>
+
+                {/* 点击关闭按钮 × 的默认行为（首次询问 / 隐藏到托盘 / 直接退出） */}
+                <div className="flex items-center justify-between gap-3 flex-wrap pt-1 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <div>
+                    <div className="text-xs font-semibold">点击主窗口关闭按钮（×）时</div>
+                    <div className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                      默认首次关闭时弹出询问，可随时在此改为直接隐藏至系统托盘或直接退出
+                    </div>
+                  </div>
+                  <div className="flex p-0.5 rounded-xl text-xs" style={{ background: 'var(--surface-container)' }}>
+                    {(
+                      [
+                        ['ask', '每次询问'],
+                        ['tray', '隐藏到托盘'],
+                        ['quit', '直接退出'],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        disabled={!desktopBridgeReady}
+                        onClick={async () => {
+                          const bridge = (
+                            window as unknown as {
+                              nubDesktop?: { setCloseBehavior?: (b: 'ask' | 'tray' | 'quit') => Promise<{ ok: boolean }> };
+                            }
+                          ).nubDesktop;
+                          const res = await bridge?.setCloseBehavior?.(val);
+                          if (res?.ok) {
+                            setCloseBehavior(val);
+                            showToast({ message: `关闭按钮策略已设为「${label}」` });
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg font-medium cursor-pointer disabled:opacity-40"
+                        style={{
+                          background: closeBehavior === val ? 'var(--seg-on)' : 'transparent',
+                          color: closeBehavior === val ? 'var(--on-surface)' : 'var(--on-surface-variant)',
+                          boxShadow: closeBehavior === val ? 'var(--shadow-1)' : undefined,
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 <div className="pt-1 flex flex-wrap items-center gap-2">
                   <button

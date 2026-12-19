@@ -10,6 +10,9 @@ const LandingPage = lazy(() =>
 const WidgetWindowPage = lazy(() =>
   import('./views/WidgetWindowPage').then((m) => ({ default: m.WidgetWindowPage }))
 );
+const QuickCaptureWindowPage = lazy(() =>
+  import('./views/QuickCaptureWindowPage').then((m) => ({ default: m.QuickCaptureWindowPage }))
+);
 
 const PageFallback: React.FC = () => (
   <div
@@ -37,6 +40,7 @@ const AppRoutes: React.FC = () => {
         <Route path="/app" component={WorkspaceApp} />
         <Route path="/app/:rest*" component={WorkspaceApp} />
         <Route path="/widget/sticky/:id" component={WidgetWindowPage} />
+        <Route path="/widget/capture" component={QuickCaptureWindowPage} />
         <Route>{() => <LandingPage onEnterApp={enterApp} />}</Route>
       </Switch>
     </Suspense>

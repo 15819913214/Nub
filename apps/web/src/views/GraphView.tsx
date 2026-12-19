@@ -1,10 +1,9 @@
 /**
- * Graphif 风格自由无限画布关系图（Project Graph 交互体验）
- * 核心操作：
- * 1. 自由拖拽节点并持久化画布坐标、开启网格吸附、双击空白处原地新建节点、双击节点标题就地编辑
- * 2. 快速连线：直接从任意节点连接手柄拖线至目标节点即连（或 Tab 键快速生长后续子节点）
- * 3. 快速切断连线：点击连线中点剪刀一键断开，或开启「划切模式（/按住 Alt 拖动）」激光线一划即断
- * 4. 快速整理对齐：支持 ELK 智能一键自动排布、左/顶/中对齐、水平/垂直等距分布、连线样式切换（曲线/折线/直线）
+ * Graphif 风格三合一免切换自由关系图
+ * 无需任何模式按钮切换，直接融合三大核心操作：
+ * 1. 自由编辑：左键随时拖拽节点、双击空白新建节点、双击节点标题原地改名、按 Tab 生长下一步
+ * 2. 快速连线：常显柔和锚点，直接从节点左右锚点拖线至目标节点即秒连
+ * 3. 划线断开连线：按住鼠标右键（或按住 Alt + 左键）直接划过任意连线即激光切断；悬停连线亦可点中点剪刀断开
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -41,7 +40,6 @@ import {
   AlignVerticalDistributeCenter,
   Check,
   Grid,
-  Link2,
   Magnet,
   Plus,
   Scissors,
@@ -336,17 +334,17 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
 
   const [showDone, setShowDone] = useState(false);
   const [includeSub, setIncludeSub] = useState(true);
-  const [toolMode, setToolMode] = useState<'select' | 'link' | 'cut'>('select');
-  const [linkFromId, setLinkFromId] = useState<string | null>(null);
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [curveStyle, setCurveStyle] = useState<EdgeCurveStyle>('bezier');
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [nodes, setNodes] = useState<FlowNode[]>([]);
   const [edges, setEdges] = useState<FlowEdge[]>([]);
 
-  // 激光划切轨迹（屏幕相对画布容器坐标）
+  // 融合免切换激光划切轨迹（右键拖动 或 Alt+左键拖动直接划断连线）
   const [slicePoints, setSlicePoints] = useState<Array<{ x: number; y: number }>>([]);
+  const slicePointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const isSlicingRef = useRef(false);
+  const suppressCtxMenuRef = useRef(false);
 
   // 双击画布空白处就地新建节点弹层
   const [quickSpawn, setQuickSpawn] = useState<{ screenX: number; screenY: number; flowX: number; flowY: number } | null>(null);
@@ -532,7 +530,7 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
             external: externalIds.has(t.id),
             dimmed: Boolean(highlightSet && !highlightSet.has(t.id)),
             selected: selectedTaskId === t.id,
-            linkSource: linkFromId === t.id,
+            linkSource: false,
             onToggleDone: handleToggleDone,
             onRename: handleRename,
             onSpawnNext: handleSpawnNext,
@@ -579,7 +577,6 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
       externalIds,
       highlightSet,
       selectedTaskId,
-      linkFromId,
       curveStyle,
       hoveredEdgeId,
       handleToggleDone,
@@ -641,23 +638,10 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
   );
 
   const handleNodeClick = useCallback(
-    async (_: React.MouseEvent, node: FlowNode) => {
-      if (toolMode === 'link') {
-        if (!linkFromId) {
-          setLinkFromId(node.id);
-        } else if (linkFromId === node.id) {
-          setLinkFromId(null);
-        } else {
-          await mutate([{ op: 'dep.add', before: linkFromId, after: node.id }], {
-            toastMessage: '已建立先后依赖',
-          });
-          setLinkFromId(null);
-        }
-        return;
-      }
+    (_: React.MouseEvent, node: FlowNode) => {
       setSelectedTaskId(selectedTaskId === node.id ? null : node.id);
     },
-    [toolMode, linkFromId, mutate, selectedTaskId, setSelectedTaskId]
+    [selectedTaskId, setSelectedTaskId]
   );
 
   /** Graphif 风格快捷对齐与等距分布（作用于选中节点；若未多选则作用于全部节点） */
@@ -696,28 +680,50 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
     showToastRef.current({ message: `已对齐 ${targets.length} 个节点` });
   };
 
-  /** 激光划切逻辑：在划切模式或按住 Alt 键时，拖拽划过任意连线即可瞬间切断 */
+  /** 三合一免切换激光划切：无需任何按钮，按住鼠标右键拖动（或按住 Alt+左键拖动）划过连线瞬间切断 */
   const handleSlicePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (toolMode !== 'cut' && !e.altKey) return;
-    if (e.button !== 0) return;
+    const isRightDrag = e.button === 2;
+    const isAltLeftDrag = e.button === 0 && e.altKey;
+    if (!isRightDrag && !isAltLeftDrag) return;
+    if ((e.target as HTMLElement).closest('input, textarea, button')) return;
     const rect = wrapperRef.current?.getBoundingClientRect();
     if (!rect) return;
     e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // 忽略不支持 capture 的合成事件
+    }
     isSlicingRef.current = true;
-    setSlicePoints([{ x: e.clientX - rect.left, y: e.clientY - rect.top }]);
+    suppressCtxMenuRef.current = isRightDrag;
+    const firstPt = [{ x: e.clientX - rect.left, y: e.clientY - rect.top }];
+    slicePointsRef.current = firstPt;
+    setSlicePoints(firstPt);
   };
 
   const handleSlicePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isSlicingRef.current) return;
     const rect = wrapperRef.current?.getBoundingClientRect();
     if (!rect) return;
-    setSlicePoints((prev) => [...prev.slice(-36), { x: e.clientX - rect.left, y: e.clientY - rect.top }]);
+    const next = [...slicePointsRef.current.slice(-48), { x: e.clientX - rect.left, y: e.clientY - rect.top }];
+    slicePointsRef.current = next;
+    setSlicePoints(next);
   };
 
-  const handleSlicePointerUp = async () => {
+  const handleSlicePointerUp = async (e?: React.PointerEvent<HTMLDivElement>) => {
     if (!isSlicingRef.current) return;
     isSlicingRef.current = false;
-    const pts = slicePoints;
+    if (e) {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // 忽略
+      }
+    }
+    const pts = slicePointsRef.current;
+    slicePointsRef.current = [];
     setSlicePoints([]);
     if (pts.length < 2 || !wrapperRef.current) return;
 
@@ -730,17 +736,43 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
       const pa = nodePosMap.get(a);
       const pb = nodePosMap.get(b);
       if (!pa || !pb) continue;
-      // 源右侧句柄 -> 目标左侧句柄直线近似碰撞检测
+      // 源右侧句柄 -> 目标左侧句柄 6 段三次贝塞尔采样（兼容曲线/折线/直线全形态精准划断）
       const sx = pa.x + NODE_W;
       const sy = pa.y + NODE_H / 2;
       const tx = pb.x;
       const ty = pb.y + NODE_H / 2;
+      const ctrl = Math.max(48, Math.abs(tx - sx) * 0.45);
+      const c1x = sx + ctrl;
+      const c1y = sy;
+      const c2x = tx - ctrl;
+      const c2y = ty;
+      const sampleCurve = (t: number) => {
+        const mt = 1 - t;
+        return {
+          x: mt * mt * mt * sx + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * tx,
+          y: mt * mt * mt * sy + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * ty,
+        };
+      };
+      const curvePts = [0, 0.17, 0.34, 0.5, 0.66, 0.83, 1].map(sampleCurve);
 
       let hit = false;
-      for (let i = 0; i < flowPts.length - 1; i++) {
-        if (segmentsIntersect(flowPts[i].x, flowPts[i].y, flowPts[i + 1].x, flowPts[i + 1].y, sx, sy, tx, ty)) {
-          hit = true;
-          break;
+      for (let i = 0; i < flowPts.length - 1 && !hit; i++) {
+        for (let j = 0; j < curvePts.length - 1; j++) {
+          if (
+            segmentsIntersect(
+              flowPts[i].x,
+              flowPts[i].y,
+              flowPts[i + 1].x,
+              flowPts[i + 1].y,
+              curvePts[j].x,
+              curvePts[j].y,
+              curvePts[j + 1].x,
+              curvePts[j + 1].y
+            )
+          ) {
+            hit = true;
+            break;
+          }
         }
       }
       if (hit) toCut.push({ before: a, after: b });
@@ -790,62 +822,13 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
 
   return (
     <div className="relative w-full h-full flex flex-col">
-      {/* 顶部 Graphif 风格悬浮工具栏 */}
+      {/* 顶部极简整理工具栏（已融合自由编辑 / 快速连线 / 划线断线，彻底移除模式切换按钮） */}
       <div className="px-4 md:px-6 py-2.5 flex items-center justify-between gap-2 flex-wrap z-20 border-b" style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 45%, transparent)' }}>
-        {/* 左侧：三大核心模式（自由选择 / 拖拽点连 / 激光划断） */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          <div className="flex p-0.5 rounded-full text-xs" style={{ background: 'var(--surface-container)' }}>
-            <button
-              type="button"
-              onClick={() => {
-                setToolMode('select');
-                setLinkFromId(null);
-              }}
-              className="px-3 py-1.5 rounded-full font-medium cursor-pointer transition-all"
-              style={{
-                background: toolMode === 'select' ? 'var(--seg-on)' : 'transparent',
-                boxShadow: toolMode === 'select' ? 'var(--shadow-1)' : undefined,
-              }}
-            >
-              自由编辑
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setToolMode('link');
-                setLinkFromId(null);
-              }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-medium cursor-pointer transition-all"
-              style={{
-                background: toolMode === 'link' ? 'var(--primary)' : 'transparent',
-                color: toolMode === 'link' ? 'var(--on-primary)' : 'var(--on-surface-variant)',
-              }}
-            >
-              <Link2 size={12.5} />
-              <span>快速连线</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setToolMode('cut');
-                setLinkFromId(null);
-              }}
-              title="开启后鼠标划过连线即可一划切断（自由模式下按住 Alt 拖动亦可）"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full font-medium cursor-pointer transition-all"
-              style={{
-                background: toolMode === 'cut' ? 'var(--error)' : 'transparent',
-                color: toolMode === 'cut' ? '#fff' : 'var(--on-surface-variant)',
-              }}
-            >
-              <Scissors size={12.5} />
-              <span>划断连线</span>
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={() => setShowDone((v) => !v)}
-            className="text-xs px-2.5 py-1.5 rounded-full cursor-pointer font-medium"
+            className="text-xs px-3 py-1.5 rounded-full cursor-pointer font-medium"
             style={{
               background: showDone ? 'var(--secondary-container)' : 'var(--surface-container)',
               color: showDone ? 'var(--on-secondary-container)' : 'var(--on-surface-variant)',
@@ -858,7 +841,7 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
             <button
               type="button"
               onClick={() => setIncludeSub((v) => !v)}
-              className="text-xs px-2.5 py-1.5 rounded-full cursor-pointer font-medium"
+              className="text-xs px-3 py-1.5 rounded-full cursor-pointer font-medium"
               style={{
                 background: includeSub ? 'var(--secondary-container)' : 'var(--surface-container)',
                 color: includeSub ? 'var(--on-secondary-container)' : 'var(--on-surface-variant)',
@@ -926,19 +909,13 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
         </div>
       </div>
 
-      {/* 操作微提示条 */}
+      {/* 极简操作微提示条（三合一全直达） */}
       <div
         className="px-4 md:px-6 py-1.5 text-[11px] flex items-center justify-between gap-2"
         style={{ background: 'color-mix(in srgb, var(--surface-low) 75%, transparent)', color: 'var(--on-surface-variant)' }}
       >
         <span>
-          {toolMode === 'cut'
-            ? '✂️ 划断模式：按住鼠标左键直接划过任意连接线即可一划切断'
-            : toolMode === 'link'
-              ? linkFromId
-                ? '🔗 请点击目标后续节点完成连线（点击自身取消）'
-                : '🔗 请依次点击「前置节点」→「后续节点」快速连线'
-              : '💡 双击空白新建节点 · 拖出锚点即连线 · 选中按 Tab 生长下一步 · 按住 Alt 拖动划断连线'}
+          ✦ 左键自由拖节点 / 双击空白建节点 / 双击改名 · 拖节点圆点直接连线 · 按住右键（或 Alt）划过连线瞬间切断
         </span>
         <span className="tabular-nums shrink-0">
           {nodes.length} 节点 · {edges.length} 连线
@@ -951,9 +928,13 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
         onPointerDownCapture={handleSlicePointerDown}
         onPointerMove={handleSlicePointerMove}
         onPointerUp={handleSlicePointerUp}
+        onPointerCancel={handleSlicePointerUp}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          suppressCtxMenuRef.current = false;
+        }}
         onDoubleClick={handlePaneDoubleClick}
         className="flex-1 min-h-0 relative"
-        style={{ cursor: toolMode === 'cut' ? 'crosshair' : undefined }}
       >
         <ReactFlow
           nodes={nodes}
@@ -968,11 +949,11 @@ const GraphCanvasInner: React.FC<{ folderId: string | null }> = ({ folderId }) =
           onEdgeMouseLeave={() => setHoveredEdgeId(null)}
           onPaneClick={() => {
             setQuickSpawn(null);
-            if (toolMode === 'select') setSelectedTaskId(null);
+            setSelectedTaskId(null);
           }}
           snapToGrid={snapToGrid}
           snapGrid={[20, 20]}
-          panOnDrag={toolMode !== 'cut'}
+          panOnDrag={[0, 1]}
           selectionOnDrag={false}
           fitView
           fitViewOptions={{ padding: 0.24 }}

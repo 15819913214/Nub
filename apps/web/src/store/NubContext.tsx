@@ -52,8 +52,8 @@ export interface StickyNoteItem {
   y: number;
   width: number;
   height: number;
-  /** 贴边吸附方向（靠屏幕边缘自动收起，悬停滑出） */
-  dockedEdge: 'left' | 'right' | 'top' | null;
+  /** 贴边吸附方向（上下左右四边自动吸附隐藏） */
+  dockedEdge: 'left' | 'right' | 'top' | 'bottom' | null;
   collapsed: boolean;
   opacity: number;
   accent?: string;
@@ -1203,11 +1203,13 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  // 全局监听 Alt + Space 快速呼出极简添加浮窗
+  // 全局监听 Alt + Space 快速呼出极简添加浮窗（Electron 客户端下交由独立透明搜索窗处理，绝不拉起主背景）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isLocked) return;
+      const isNativeDesktop = Boolean((window as unknown as { nubDesktop?: { isNative?: boolean } }).nubDesktop?.isNative);
       if (e.altKey && (e.code === 'Space' || e.key === ' ')) {
+        if (isNativeDesktop) return;
         e.preventDefault();
         e.stopPropagation();
         setQuickCaptureOpen((prev) => !prev);
