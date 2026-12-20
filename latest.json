@@ -1,0 +1,11 @@
+{
+  "version": "1.2.2",
+  "tag": "v1.2.2",
+  "downloadUrl": "https://github.com/15819913214/Nub/releases/download/v1.2.2/Nub-Setup-1.2.2.exe",
+  "blockmapUrl": "https://github.com/15819913214/Nub/releases/download/v1.2.2/Nub-Setup-1.2.2.exe.blockmap",
+  "sha512": "rSPbbsBSVzhtA1igIid51gpKPi5KDge8KL36DoXCZcHua637S7Kmz5nawo8STls80KdrUWvjd/jA2PgXSh+YDg==",
+  "size": 92162242,
+  "releaseUrl": "https://github.com/15819913214/Nub/releases/tag/v1.2.2",
+  "publishedAt": "2026-12-20T15:41:47.806Z",
+  "notes": "v1.2.2 九大重磅升级（支持 .blockmap 增量差分更新）：\n1. 便签内嵌番茄专注 + 4 种白噪音微条，自动累计任务专注时长\n2. 多便签同侧贴边自动聚合为胶囊停靠条，标题完整可见，悬停/点击秒展开\n3. 自然语言实时解析 3 色高亮（时间/优先级/#标签）+ 纯文本一键撤销\n4. 便签底部常驻极速新增行，回车直建任务零切换\n5. 日历便签支持拖拽事项到小时块与日期格排期\n6. 持续强提醒配置 + Windows 右下角交互式 Toast（完成/延后/打开便签）\n7. 自定义组合智能筛选清单 + 一键生成“今日焦点”桌面聚合便签\n8. Win11 原生云母/亚克力材质切换 + 托盘/热键全局快捷布局\n9. 每 6 小时静默查新 + 悬停预览更新摘要 + .blockmap 增量差分更新"
+}
