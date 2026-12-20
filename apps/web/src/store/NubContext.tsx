@@ -971,8 +971,8 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const targetId = opts.targetId ?? null;
       const isCal = opts.kind === 'calendar';
       const calMode: CalendarWidgetMode | undefined = isCal ? opts.calendarMode ?? 'day' : undefined;
-      const w = isCal ? 390 : 344;
-      const h = isCal ? 410 : 272;
+      const w = isCal ? 390 : 368;
+      const h = isCal ? 410 : 340;
 
       // 先从 localStorage 同步读取最新列表，避免多窗或竞态导致旧缓存覆盖
       let latestList = stickyNotesRef.current;

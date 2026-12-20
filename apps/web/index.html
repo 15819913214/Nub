@@ -8,6 +8,13 @@
     <script>
       (function () {
         try {
+          var isWidget =
+            window.location.pathname.indexOf('/widget/') === 0 ||
+            window.location.hash.indexOf('#/widget/') === 0;
+          if (isWidget) {
+            document.documentElement.dataset.widgetWindow = 'true';
+            document.documentElement.style.background = 'transparent';
+          }
           var scheme = localStorage.getItem('nub_color_scheme') || 'system';
           var dark = scheme === 'dark' || (scheme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
           var theme = localStorage.getItem('nub_theme') || 'default';

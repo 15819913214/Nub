@@ -18,17 +18,20 @@ import {
   globalShortcut,
   ipcMain,
   nativeImage,
+  net,
   screen,
 } from 'electron';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDevOverride = Boolean(process.env.NUB_APP_URL);
 const GITHUB_REPO = '15819913214/Nub';
+const PAGES_MANIFEST_URL = 'https://15819913214.github.io/Nub/latest.json';
 
 let localBaseUrl = process.env.NUB_APP_URL || '';
 let staticServer = null;
@@ -94,6 +97,7 @@ function persistDesktopStateNow() {
       if (entry.win.isDestroyed()) continue;
       list.push({
         noteId: entry.noteId,
+        title: entry.title,
         x: entry.anchorPos.x,
         y: entry.anchorPos.y,
         width: entry.expandedSize.width,
@@ -257,6 +261,8 @@ function ensureCaptureWindow() {
     y: Math.round(wa.y + Math.max(48, wa.height * 0.14)),
     frame: false,
     transparent: true,
+    thickFrame: false,
+    roundedCorners: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,
@@ -331,6 +337,21 @@ function createMainWindow() {
   const targetUrl = isDevOverride ? process.env.NUB_APP_URL : `${localBaseUrl}/app`;
   mainWin.loadURL(targetUrl);
 
+  // 客户端启动后后台静默检测一次更新，发现新版立即推送到主界面顶栏提示一键更新
+  mainWin.webContents.once('did-finish-load', () => {
+    setTimeout(async () => {
+      if (!mainWin || mainWin.isDestroyed()) return;
+      try {
+        const info = await checkLatestReleaseInfo();
+        if (info.hasUpdate && info.downloadUrl && mainWin && !mainWin.isDestroyed()) {
+          mainWin.webContents.send('nub:update-available', info);
+        }
+      } catch {
+        // 静默忽略后台检测网络波动
+      }
+    }, 2400);
+  });
+
   mainWin.on('close', (ev) => {
     if (isQuitting) return;
     if (desktopState.closeBehavior === 'tray') {
@@ -353,15 +374,27 @@ function createMainWindow() {
 }
 
 // ============================================================================
-// 3. 零闪屏、四边吸附、自由拖拽与八向自由拉伸缩放 Windows 桌面 3A 便签管理器
+// 3. 零闪屏、无灰白边、四边吸附、便签间磁吸对齐与八向自由缩放 Windows 桌面便签管理器
 // ============================================================================
-const STRIP_WIDTH_VERTICAL = 36; // 停靠在屏幕左/右侧时的宽度，保证竖排标题清晰可见
-const STRIP_HEIGHT_HORIZONTAL = 34; // 停靠在屏幕顶/底部时的高度，保证横排标题清晰可见
-const TITLE_COLLAPSED_HEIGHT = 44;
+const STRIP_WIDTH_VERTICAL = 40; // 停靠在屏幕左/右侧时的宽度，保证竖排中文标题完整清晰
+const STRIP_HEIGHT_HORIZONTAL = 38; // 停靠在屏幕顶/底部时的高度，保证横排标题完整清晰
+const TITLE_COLLAPSED_HEIGHT = 42;
 const MIN_STICKY_W = 260;
 const MIN_STICKY_H = 180;
-const MAX_STICKY_W = 920;
-const MAX_STICKY_H = 820;
+const MAX_STICKY_W = 1040;
+const MAX_STICKY_H = 860;
+const STICKY_SNAP_GAP = 8; // 便签与便签靠近时的舒适边缘间距吸附
+const STICKY_SNAP_DIST = 18; // 便签边缘磁吸感应距离
+
+/** 按视觉宽/高单位估算标题所需像素，确保侧边停靠耳完整显示全部字符不被截半 */
+function calcTitleVisualUnits(title) {
+  const text = String(title || '').trim() || '便签';
+  let units = 0;
+  for (const ch of text) {
+    units += ch.charCodeAt(0) > 255 ? 1.05 : 0.64;
+  }
+  return Math.max(2, units);
+}
 
 function compareSemver(a, b) {
   const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -370,6 +403,135 @@ function compareSemver(a, b) {
     if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
   }
   return 0;
+}
+
+/** 带超时的 Electron net.fetch（自动继承 Windows 系统代理与 TLS 证书栈） */
+async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await net.fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 三路高可用最新版本探测（支持本地测试源 -> GitHub Pages 清单 -> GitHub API -> Releases 重定向） */
+async function checkLatestReleaseInfo() {
+  const currentVersion = app.getVersion();
+  const customManifestUrl = process.env.NUB_UPDATE_MANIFEST_URL || '';
+  const errors = [];
+
+  // 0) 环境变量自定义清单（用于本地全流程更新实测或企业内网私有源）
+  if (customManifestUrl) {
+    try {
+      const res = await fetchWithTimeout(customManifestUrl, { cache: 'no-store' }, 8000);
+      if (res.ok) {
+        const data = await res.json();
+        const latestVersion = String(data.version || data.tag || '').replace(/^v/i, '') || currentVersion;
+        return {
+          currentVersion,
+          latestVersion,
+          hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+          downloadUrl: String(data.downloadUrl || ''),
+          releaseUrl: String(data.releaseUrl || `https://github.com/${GITHUB_REPO}/releases`),
+          releaseNotes: String(data.notes || ''),
+          source: 'custom',
+        };
+      }
+      errors.push(`manifest HTTP ${res.status}`);
+    } catch (err) {
+      errors.push(`manifest: ${err?.message || err}`);
+    }
+  }
+
+  // 1) 首选 GitHub Pages 静态版本清单（零 API 速率限制、国内访问更稳定）
+  try {
+    const res = await fetchWithTimeout(
+      `${PAGES_MANIFEST_URL}?t=${Date.now()}`,
+      { headers: { 'User-Agent': 'Nub-Desktop' }, cache: 'no-store' },
+      9000
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const latestVersion = String(data.version || data.tag || '').replace(/^v/i, '');
+      if (latestVersion && data.downloadUrl) {
+        return {
+          currentVersion,
+          latestVersion,
+          hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+          downloadUrl: String(data.downloadUrl),
+          releaseUrl: String(data.releaseUrl || `https://github.com/${GITHUB_REPO}/releases/tag/v${latestVersion}`),
+          releaseNotes: String(data.notes || ''),
+          source: 'pages',
+        };
+      }
+    }
+  } catch (err) {
+    errors.push(`pages: ${err?.message || err}`);
+  }
+
+  // 2) 次选 GitHub Releases API
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Nub-Desktop' } },
+      10000
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const tag = String(data.tag_name || '').replace(/^v/i, '') || currentVersion;
+      const exeAsset = Array.isArray(data.assets)
+        ? data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'))
+        : null;
+      return {
+        currentVersion,
+        latestVersion: tag,
+        hasUpdate: compareSemver(tag, currentVersion) > 0,
+        downloadUrl: exeAsset?.browser_download_url || `https://github.com/${GITHUB_REPO}/releases/download/v${tag}/Nub-Setup-${tag}.exe`,
+        releaseUrl: data.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+        releaseNotes: typeof data.body === 'string' ? data.body : '',
+        source: 'github-api',
+      };
+    }
+    errors.push(`api HTTP ${res.status}`);
+  } catch (err) {
+    errors.push(`api: ${err?.message || err}`);
+  }
+
+  // 3) 兜底解析 https://github.com/<repo>/releases/latest 重定向后的最终 Tag（完全不受 GitHub API 60次/小时 限流）
+  try {
+    const res = await fetchWithTimeout(
+      `https://github.com/${GITHUB_REPO}/releases/latest`,
+      { headers: { 'User-Agent': 'Nub-Desktop' }, redirect: 'follow' },
+      10000
+    );
+    const finalUrl = String(res.url || '');
+    const m = finalUrl.match(/\/releases\/tag\/v?([0-9]+\.[0-9]+\.[0-9]+)/i);
+    if (m && m[1]) {
+      const tag = m[1];
+      return {
+        currentVersion,
+        latestVersion: tag,
+        hasUpdate: compareSemver(tag, currentVersion) > 0,
+        downloadUrl: `https://github.com/${GITHUB_REPO}/releases/download/v${tag}/Nub-Setup-${tag}.exe`,
+        releaseUrl: finalUrl,
+        releaseNotes: '',
+        source: 'github-redirect',
+      };
+    }
+    errors.push(`redirect HTTP ${res.status}`);
+  } catch (err) {
+    errors.push(`redirect: ${err?.message || err}`);
+  }
+
+  return {
+    currentVersion,
+    latestVersion: currentVersion,
+    hasUpdate: false,
+    releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
+    error: `检查更新失败，请确认网络或代理连接（${errors.slice(-1)[0] || '网络超时'}）`,
+  };
 }
 
 function computeOverlapRatio(a, b) {
@@ -407,22 +569,23 @@ function syncStickyGeometry(entry, collapsed) {
 
   let target = null;
   if (entry.dockedEdge) {
-    // 贴四边吸附模式（上下左右，保留充足尺寸以完整展示便签标题）
+    // 贴四边吸附模式（依据便签标题长度动态计算停靠耳尺寸，100% 完整展示标题不截半）
+    const titleUnits = calcTitleVisualUnits(entry.title);
     if (entry.collapsed) {
       if (entry.dockedEdge === 'right') {
-        const sh = Math.min(228, Math.max(140, h - 20));
+        const sh = Math.min(Math.min(380, wa.height - 24), Math.max(120, Math.ceil(titleUnits * 18 + 42)));
         const sy = Math.max(wa.y + 8, Math.min(wa.y + wa.height - sh - 8, entry.anchorPos.y));
         target = { x: wa.x + wa.width - STRIP_WIDTH_VERTICAL, y: sy, width: STRIP_WIDTH_VERTICAL, height: sh };
       } else if (entry.dockedEdge === 'left') {
-        const sh = Math.min(228, Math.max(140, h - 20));
+        const sh = Math.min(Math.min(380, wa.height - 24), Math.max(120, Math.ceil(titleUnits * 18 + 42)));
         const sy = Math.max(wa.y + 8, Math.min(wa.y + wa.height - sh - 8, entry.anchorPos.y));
         target = { x: wa.x, y: sy, width: STRIP_WIDTH_VERTICAL, height: sh };
       } else if (entry.dockedEdge === 'top') {
-        const sw = Math.min(240, Math.max(152, w - 24));
+        const sw = Math.min(Math.min(380, wa.width - 24), Math.max(136, Math.ceil(titleUnits * 14 + 48)));
         const sx = Math.max(wa.x + 8, Math.min(wa.x + wa.width - sw - 8, entry.anchorPos.x));
         target = { x: sx, y: wa.y, width: sw, height: STRIP_HEIGHT_HORIZONTAL };
       } else if (entry.dockedEdge === 'bottom') {
-        const sw = Math.min(240, Math.max(152, w - 24));
+        const sw = Math.min(Math.min(380, wa.width - 24), Math.max(136, Math.ceil(titleUnits * 14 + 48)));
         const sx = Math.max(wa.x + 8, Math.min(wa.x + wa.width - sw - 8, entry.anchorPos.x));
         target = { x: sx, y: wa.y + wa.height - STRIP_HEIGHT_HORIZONTAL, width: sw, height: STRIP_HEIGHT_HORIZONTAL };
       }
@@ -574,9 +737,11 @@ function createStickyDesktopWindow(url, opts = {}) {
     minHeight: 26,
     frame: false,
     transparent: true,
+    thickFrame: false,
+    roundedCorners: false,
     alwaysOnTop: true,
     skipTaskbar: true,
-    resizable: false, // 固定平滑渲染消除 Windows 透明窗边框闪烁
+    resizable: false, // 主进程八向精准坐标缩放，彻底消除 Windows 透明窗边框白环与灰边闪烁
     hasShadow: false,
     backgroundColor: '#00000000',
     webPreferences: {
@@ -587,12 +752,14 @@ function createStickyDesktopWindow(url, opts = {}) {
   });
 
   win.setAlwaysOnTop(true, 'floating');
-  win.setOpacity(opacity);
+  // 注意：绝不对透明窗口调用 win.setOpacity()，避免 Windows 11 DWM Layered Window 引发头部后层白色圆角残影与灰边；
+  // 透明度统一由渲染层卡片 CSS opacity 精确渲染并持久化。
   win.loadURL(url);
 
   const entry = {
     win,
     noteId,
+    title: typeof opts.title === 'string' ? opts.title : '',
     expandedSize: { width, height },
     anchorPos: { x, y },
     dockedEdge: opts.dockedEdge ?? null,
@@ -668,23 +835,80 @@ function handleStickyDragMove(noteId) {
   if (!entry || !entry.dragging || !entry.dragOffset || entry.win.isDestroyed()) return;
   entry.lastInteractionAt = Date.now();
   const cursor = screen.getCursorScreenPoint();
-  const nx = Math.round(cursor.x - entry.dragOffset.dx);
-  const ny = Math.round(cursor.y - entry.dragOffset.dy);
-  entry.anchorPos = { x: nx, y: ny };
-  entry.win.setPosition(nx, ny, false);
+  const rawX = Math.round(cursor.x - entry.dragOffset.dx);
+  const rawY = Math.round(cursor.y - entry.dragOffset.dy);
+  const myW = entry.expandedSize.width;
+  const myH = entry.expandedSize.height;
 
-  // 实时检测与其他桌面便签的重叠合并预览
-  const myBounds = { x: nx, y: ny, width: entry.expandedSize.width, height: entry.expandedSize.height };
+  // 1) 先用原始坐标检测是否深度重叠进入两便签合并预览（> 28% 重叠面积）
+  const rawBounds = { x: rawX, y: rawY, width: myW, height: myH };
   let bestTargetId = null;
   let bestRatio = 0;
   for (const [otherId, other] of stickyEntries.entries()) {
     if (otherId === noteId || other.win.isDestroyed() || other.collapsed) continue;
-    const ratio = computeOverlapRatio(myBounds, other.win.getBounds());
-    if (ratio > 0.24 && ratio > bestRatio) {
+    const ratio = computeOverlapRatio(rawBounds, other.win.getBounds());
+    if (ratio > 0.28 && ratio > bestRatio) {
       bestRatio = ratio;
       bestTargetId = otherId;
     }
   }
+
+  // 2) 未进入合并重叠态时，实时执行「便签与便签之间边缘互相间距吸附 + 边缘对齐」
+  let nx = rawX;
+  let ny = rawY;
+  if (!bestTargetId) {
+    let bestDx = STICKY_SNAP_DIST + 1;
+    let snapX = null;
+    let bestDy = STICKY_SNAP_DIST + 1;
+    let snapY = null;
+
+    for (const [otherId, other] of stickyEntries.entries()) {
+      if (otherId === noteId || other.win.isDestroyed() || other.collapsed) continue;
+      const ob = other.win.getBounds();
+
+      // Y 方向有投影重叠或邻近（±44px）时，检测水平间距吸附（左贴右+8px / 右贴左-8px）与左右边对齐
+      const nearVert = rawY < ob.y + ob.height + 44 && rawY + myH > ob.y - 44;
+      if (nearVert) {
+        const xCandidates = [
+          ob.x + ob.width + STICKY_SNAP_GAP, // 紧贴目标右侧并保持 8px 间距
+          ob.x - STICKY_SNAP_GAP - myW,      // 紧贴目标左侧并保持 8px 间距
+          ob.x,                              // 左边线对齐
+          ob.x + ob.width - myW,             // 右边线对齐
+        ];
+        for (const cx of xCandidates) {
+          const d = Math.abs(rawX - cx);
+          if (d <= STICKY_SNAP_DIST && d < bestDx) {
+            bestDx = d;
+            snapX = cx;
+          }
+        }
+      }
+
+      // X 方向有投影重叠或邻近（±44px）时，检测垂直间距吸附（顶贴底+8px / 底贴顶-8px）与上下边对齐
+      const nearHoriz = rawX < ob.x + ob.width + 44 && rawX + myW > ob.x - 44;
+      if (nearHoriz) {
+        const yCandidates = [
+          ob.y + ob.height + STICKY_SNAP_GAP, // 紧贴目标下方并保持 8px 间距
+          ob.y - STICKY_SNAP_GAP - myH,       // 紧贴目标上方并保持 8px 间距
+          ob.y,                               // 顶边线对齐
+          ob.y + ob.height - myH,             // 底边线对齐
+        ];
+        for (const cy of yCandidates) {
+          const d = Math.abs(rawY - cy);
+          if (d <= STICKY_SNAP_DIST && d < bestDy) {
+            bestDy = d;
+            snapY = cy;
+          }
+        }
+      }
+    }
+
+    if (snapX !== null) nx = Math.round(snapX);
+    if (snapY !== null) ny = Math.round(snapY);
+  }
+
+  entry.anchorPos = { x: nx, y: ny };
+  entry.win.setPosition(nx, ny, false);
 
   if (entry.lastOverlapTargetId !== bestTargetId) {
     if (entry.lastOverlapTargetId) {
@@ -841,6 +1065,7 @@ function restoreSavedStickyWindows() {
     const url = `${origin}/widget/sticky/${encodeURIComponent(st.noteId)}`;
     createStickyDesktopWindow(url, {
       noteId: st.noteId,
+      title: st.title || '',
       x: st.x,
       y: st.y,
       width: st.width,
@@ -1003,6 +1228,26 @@ if (!gotLock) {
       schedulePersistDesktopState();
     });
 
+    ipcMain.on('nub:sticky-title', (_ev, { noteId, title }) => {
+      const entry = stickyEntries.get(noteId);
+      if (!entry || entry.win.isDestroyed()) return;
+      const clean = String(title || '').trim();
+      if (entry.title === clean) return;
+      entry.title = clean;
+      if (entry.dockedEdge && entry.collapsed) {
+        syncStickyGeometry(entry, true);
+      }
+    });
+
+    ipcMain.on('nub:sticky-expand', (_ev, { noteId }) => {
+      const entry = stickyEntries.get(noteId);
+      if (!entry || entry.win.isDestroyed()) return;
+      if (entry.collapsed) {
+        entry.leaveSince = null;
+        syncStickyGeometry(entry, false);
+      }
+    });
+
     ipcMain.on('nub:dock-sticky', (_ev, { noteId, edge }) => {
       const entry = stickyEntries.get(noteId);
       if (!entry || entry.win.isDestroyed()) return;
@@ -1021,7 +1266,7 @@ if (!gotLock) {
       if (!entry || entry.win.isDestroyed()) return;
       const val = Math.max(0.45, Math.min(1, Number(opacity) || 0.96));
       entry.opacity = val;
-      entry.win.setOpacity(val);
+      // 透明窗口仅通过渲染层 CSS opacity 呈现透明度，不调用 win.setOpacity 彻底杜绝 Windows DWM 白边/灰框
       sendStickyState(entry);
       schedulePersistDesktopState();
     });
@@ -1098,38 +1343,10 @@ if (!gotLock) {
     });
 
     ipcMain.handle('nub:check-updates', async () => {
-      const currentVersion = app.getVersion();
-      try {
-        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Nub-Desktop' },
-        });
-        if (!res.ok) {
-          return {
-            currentVersion,
-            latestVersion: currentVersion,
-            hasUpdate: false,
-            releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
-          };
-        }
-        const data = await res.json();
-        const tag = String(data.tag_name || '').replace(/^v/i, '') || currentVersion;
-        const exeAsset = Array.isArray(data.assets)
-          ? data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'))
-          : null;
-        return {
-          currentVersion,
-          latestVersion: tag,
-          hasUpdate: compareSemver(tag, currentVersion) > 0,
-          downloadUrl: exeAsset?.browser_download_url || '',
-          releaseUrl: data.html_url || `https://github.com/${GITHUB_REPO}/releases`,
-          releaseNotes: typeof data.body === 'string' ? data.body : '',
-        };
-      } catch (err) {
-        return { currentVersion, error: `检查更新失败：${err?.message || err}` };
-      }
+      return await checkLatestReleaseInfo();
     });
 
-    // ===== 软件内一键下载并自动静默覆盖安装替换新版本 =====
+    // ===== 软件内一键下载并自动静默覆盖安装替换新版本 + 重新打开新版本 =====
     ipcMain.handle('nub:download-and-install-update', async (_ev, opts = {}) => {
       const sendProgress = (payload) => {
         if (mainWin && !mainWin.isDestroyed()) {
@@ -1143,31 +1360,32 @@ if (!gotLock) {
 
         if (!downloadUrl) {
           sendProgress({ phase: 'checking', percent: 0, message: '正在获取最新版本…' });
-          const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Nub-Desktop' },
-          });
-          if (!res.ok) throw new Error(`获取版本信息失败 (${res.status})`);
-          const data = await res.json();
-          latestVersion = String(data.tag_name || '').replace(/^v/i, '') || app.getVersion();
-          const exeAsset = Array.isArray(data.assets)
-            ? data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'))
-            : null;
-          if (compareSemver(latestVersion, app.getVersion()) <= 0) {
+          const info = await checkLatestReleaseInfo();
+          if (info.error) throw new Error(info.error);
+          latestVersion = info.latestVersion || app.getVersion();
+          if (!info.hasUpdate) {
             sendProgress({ phase: 'up-to-date', percent: 100, message: `当前已是最新版本 v${app.getVersion()}` });
             return { ok: true, upToDate: true, currentVersion: app.getVersion(), latestVersion };
           }
-          if (!exeAsset?.browser_download_url) {
+          if (!info.downloadUrl) {
             throw new Error('最新版本未找到 Windows 安装包 (.exe)');
           }
-          downloadUrl = exeAsset.browser_download_url;
+          downloadUrl = info.downloadUrl;
         }
 
         const safeVer = (latestVersion || 'latest').replace(/[^0-9A-Za-z._-]/g, '');
         const tempDir = app.getPath('temp');
+        const partPath = path.join(tempDir, `Nub-Setup-${safeVer}.exe.part`);
         const installerPath = path.join(tempDir, `Nub-Setup-${safeVer}.exe`);
+        try {
+          if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+        } catch {
+          // 忽略
+        }
 
         sendProgress({ phase: 'downloading', percent: 0, message: `正在下载 v${safeVer}…` });
-        const dlRes = await fetch(downloadUrl, {
+        // 使用 Electron net.fetch 自动继承 Windows 系统代理和 TLS 栈
+        const dlRes = await net.fetch(downloadUrl, {
           headers: { 'User-Agent': 'Nub-Desktop' },
           redirect: 'follow',
         });
@@ -1176,7 +1394,7 @@ if (!gotLock) {
         }
 
         const totalBytes = Number(dlRes.headers.get('content-length') || 0);
-        const ws = fs.createWriteStream(installerPath);
+        const ws = fs.createWriteStream(partPath);
         const reader = dlRes.body.getReader();
         let receivedBytes = 0;
         let lastEmitAt = 0;
@@ -1185,8 +1403,11 @@ if (!gotLock) {
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
-            ws.write(Buffer.from(value));
-            receivedBytes += value.byteLength;
+            const buf = Buffer.from(value);
+            if (!ws.write(buf)) {
+              await once(ws, 'drain');
+            }
+            receivedBytes += buf.byteLength;
             const now = Date.now();
             if (now - lastEmitAt >= 120) {
               lastEmitAt = now;
@@ -1207,15 +1428,36 @@ if (!gotLock) {
           ws.end();
         });
 
-        const stat = fs.statSync(installerPath);
-        if (stat.size < 1024 * 1024) {
-          throw new Error('安装包下载不完整，请重试');
+        const stat = fs.statSync(partPath);
+        const minSize = process.env.NUB_UPDATE_ALLOW_SMALL === '1' ? 1024 : 1024 * 1024;
+        if (stat.size < minSize) {
+          throw new Error(`安装包下载不完整（仅 ${stat.size} 字节），请重试`);
         }
 
-        sendProgress({ phase: 'installing', percent: 100, message: '下载完成，正在自动安装替换并重启…' });
+        // 校验 Windows PE 可执行文件头 "MZ" (0x4D 0x5A)，杜绝将代理错误页误当安装包
+        const headBuf = Buffer.alloc(2);
+        const fd = fs.openSync(partPath, 'r');
+        try {
+          fs.readSync(fd, headBuf, 0, 2, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
+        if (headBuf[0] !== 0x4d || headBuf[1] !== 0x5a) {
+          throw new Error('下载的文件不是有效的 Windows 安装程序，请检查网络或代理设置');
+        }
 
-        // 仅在正式安装版客户端执行自动覆盖替换重启；未打包开发模式提示安装包路径
-        if (!app.isPackaged) {
+        try {
+          if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath);
+        } catch {
+          // 忽略
+        }
+        fs.renameSync(partPath, installerPath);
+
+        sendProgress({ phase: 'installing', percent: 100, message: '下载完成，正在静默替换安装并重新打开…' });
+
+        // 仅在正式安装版（或显式启用测试标志）执行覆盖替换重启；未打包开发模式返回已下载路径
+        const forceExecInstall = process.env.NUB_UPDATE_FORCE_EXEC === '1';
+        if (!app.isPackaged && !forceExecInstall) {
           return {
             ok: true,
             devSkippedInstall: true,
@@ -1224,37 +1466,118 @@ if (!gotLock) {
           };
         }
 
-        // 编写 Windows 后台静默更新替换脚本：等待旧进程释放锁 -> NSIS /S 自动覆盖当前安装目录 -> 自动拉起新版 -> 自清理
-        const currentExe = process.execPath;
+        // 生成 UTF-8 BOM PowerShell 后台更新器脚本：
+        // 1. 精准等待旧主进程 PID 与同安装目录下所有 Nub.exe 彻底释放文件锁（绝不使用会因无 stdin 而报错的 timeout /t）
+        // 2. 以 NSIS 官方静默覆盖语法 /S /D=<installDir>（/D= 位于末尾且不带引号）静默替换旧版
+        // 3. 安装完成后自动重新拉起新版 Nub.exe 并记录日志至 %TEMP%\nub-updater.log
+        const currentExe = process.env.NUB_UPDATE_TARGET_EXE || process.execPath;
         const installDir = path.dirname(currentExe);
-        const batPath = path.join(tempDir, `nub-auto-update-${Date.now()}.cmd`);
-        const batContent = [
-          '@echo off',
-          'chcp 65001 >nul',
-          'timeout /t 2 /nobreak >nul',
-          `start "" /wait "${installerPath}" /S /D=${installDir}`,
-          'timeout /t 1 /nobreak >nul',
-          `start "" "${currentExe}"`,
-          `del /f /q "${installerPath}" >nul 2>&1`,
-          'del /f /q "%~f0" >nul 2>&1',
+        const logPath = path.join(tempDir, 'nub-updater.log');
+        const ts = Date.now();
+        const psPath = path.join(tempDir, `nub-auto-update-${ts}.ps1`);
+        const vbsPath = path.join(tempDir, `nub-auto-update-${ts}.vbs`);
+        const escPs = (s) => String(s).replace(/'/g, "''");
+        const psScript = [
+          `$ErrorActionPreference = 'Continue'`,
+          `$logFile = '${escPs(logPath)}'`,
+          `function Write-Log($m) { Add-Content -Path $logFile -Value ("[" + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "] " + $m) -Encoding UTF8 }`,
+          `$oldPid = ${process.pid}`,
+          `$installer = '${escPs(installerPath)}'`,
+          `$installDir = '${escPs(installDir)}'`,
+          `$targetExe = '${escPs(currentExe)}'`,
+          `$vbsFile = '${escPs(vbsPath)}'`,
+          `Write-Log "=== Start auto update to v${safeVer} (oldPid=$oldPid) ==="`,
+          `Write-Log "Installer: $installer | InstallDir: $installDir"`,
+          `# 1. 等待旧主进程与同安装目录进程退出释放 app.asar 锁`,
+          `for ($i = 0; $i -lt 45; $i++) {`,
+          `  $alive = Get-Process -Id $oldPid -ErrorAction SilentlyContinue`,
+          `  if (-not $alive) { break }`,
+          `  Start-Sleep -Milliseconds 300`,
+          `  if ($i -eq 18) {`,
+          `    Write-Log "Force stopping lingering oldPid=$oldPid"`,
+          `    Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue`,
+          `  }`,
+          `}`,
+          `$sameDirProcs = Get-CimInstance Win32_Process -Filter "Name='Nub.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($installDir.ToLower()) }`,
+          `foreach ($p in $sameDirProcs) {`,
+          `  Write-Log "Stopping lingering Nub.exe PID=$($p.ProcessId)"`,
+          `  Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue`,
+          `}`,
+          `Start-Sleep -Milliseconds 600`,
+          `# 2. 执行 NSIS 静默覆盖安装（/S 区分大小写，/D= 放最后且无引号）`,
+          `Write-Log "Launching NSIS installer silently..."`,
+          `$argLine = "/S /D=$installDir"`,
+          `$proc = Start-Process -FilePath $installer -ArgumentList $argLine -Wait -PassThru`,
+          `Write-Log "NSIS installer exited with code=$($proc.ExitCode)"`,
+          `Start-Sleep -Milliseconds 900`,
+          `# 3. 安装完成后自动重新打开新版本`,
+          `if (Test-Path $targetExe) {`,
+          `  Write-Log "Relaunching updated app: $targetExe"`,
+          `  Start-Process -FilePath $targetExe -WorkingDirectory $installDir`,
+          `} else {`,
+          `  Write-Log "ERROR: targetExe not found after install: $targetExe"`,
+          `}`,
+          `Start-Sleep -Milliseconds 600`,
+          `Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue`,
+          `Remove-Item -LiteralPath $vbsFile -Force -ErrorAction SilentlyContinue`,
+          `Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue`,
         ].join('\r\n');
-        fs.writeFileSync(batPath, batContent, 'utf-8');
+        // 写入 UTF-8 BOM 以确保 Windows PowerShell 5.1 正确解析中文安装路径
+        fs.writeFileSync(psPath, '\uFEFF' + psScript, 'utf-8');
 
-        const updater = spawn('cmd.exe', ['/c', batPath], {
+        // 关键：Windows 11 上对 cmd.exe/powershell.exe 使用 detached:true 会被剥离控制台并静默秒退；
+        // 使用原生 GUI 宿主 wscript.exe 托管隐藏运行 PowerShell（UTF-16LE BOM 兼容任意中文用户名路径），
+        // 100% 脱离父进程且零黑框闪烁，在旧版 app.exit(0) 后稳定完成覆盖安装并自动重新打开新版本！
+        const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+        const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const wscriptExe = path.join(sysRoot, 'System32', 'wscript.exe');
+        const escVbs = (s) => '"' + String(s).replace(/"/g, '""') + '"';
+        const psCmdLine = `"${psExe}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${psPath}"`;
+        const vbsContent = `CreateObject("WScript.Shell").Run ${escVbs(psCmdLine)}, 0, False\r\n`;
+        fs.writeFileSync(vbsPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbsContent, 'utf16le')]));
+
+        const updater = spawn(wscriptExe, ['//B', '//Nologo', vbsPath], {
           detached: true,
           stdio: 'ignore',
-          windowsHide: true,
         });
         updater.unref();
 
-        // 延迟 350ms 返回 IPC 后优雅退出旧版进程，由后台更新器完成无缝静默替换并重启新版
+        // 返回 IPC 后立刻优雅释放全部窗口/托盘/本地端口并秒速退出，确保安装器 0 占用直接覆盖
         setTimeout(() => {
           persistDesktopStateNow();
           isQuitting = true;
-          app.quit();
-        }, 350);
+          try {
+            globalShortcut.unregisterAll();
+          } catch {
+            // 忽略
+          }
+          try {
+            if (tray) {
+              tray.destroy();
+              tray = null;
+            }
+          } catch {
+            // 忽略
+          }
+          try {
+            if (staticServer) {
+              staticServer.close();
+              staticServer = null;
+            }
+          } catch {
+            // 忽略
+          }
+          for (const win of BrowserWindow.getAllWindows()) {
+            try {
+              if (!win.isDestroyed()) win.destroy();
+            } catch {
+              // 忽略
+            }
+          }
+          app.exit(0);
+        }, 280);
 
-        return { ok: true, installing: true, latestVersion: safeVer };
+        return { ok: true, installing: true, latestVersion: safeVer, updaterLog: logPath };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         sendProgress({ phase: 'error', percent: 0, message: `自动更新失败：${msg}` });

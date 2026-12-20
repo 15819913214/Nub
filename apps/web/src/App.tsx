@@ -14,14 +14,22 @@ const QuickCaptureWindowPage = lazy(() =>
   import('./views/QuickCaptureWindowPage').then((m) => ({ default: m.QuickCaptureWindowPage }))
 );
 
-const PageFallback: React.FC = () => (
-  <div
-    className="h-screen w-screen flex items-center justify-center text-xs"
-    style={{ background: 'var(--surface)', color: 'var(--on-surface-variant)' }}
-  >
-    正在加载 Nub…
-  </div>
-);
+const PageFallback: React.FC = () => {
+  const isWidget =
+    typeof window !== 'undefined' &&
+    (window.location.pathname.startsWith('/widget/') || window.location.hash.startsWith('#/widget/'));
+  if (isWidget) {
+    return <div className="h-screen w-screen bg-transparent" />;
+  }
+  return (
+    <div
+      className="h-screen w-screen flex items-center justify-center text-xs"
+      style={{ background: 'var(--surface)', color: 'var(--on-surface-variant)' }}
+    >
+      正在加载 Nub…
+    </div>
+  );
+};
 
 const WorkspaceApp: React.FC = () => (
   <NubProvider>

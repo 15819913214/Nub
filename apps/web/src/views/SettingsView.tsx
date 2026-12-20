@@ -156,12 +156,13 @@ export const SettingsView: React.FC = () => {
   const [autoLaunch, setAutoLaunch] = useState(false);
   const [restoreStickies, setRestoreStickies] = useState(true);
   const [closeBehavior, setCloseBehavior] = useState<'ask' | 'tray' | 'quit'>('ask');
-  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [appVersion, setAppVersion] = useState('1.2.1');
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
   const [updatePercent, setUpdatePercent] = useState<number>(0);
   const [availableUpdate, setAvailableUpdate] = useState<{ latestVersion: string; downloadUrl: string } | null>(null);
+  const autoCheckedAboutRef = useRef(false);
 
   // Alt+Space 快记浮窗自由样式调试状态
   const [captureStyle, setCaptureStyle] = useState<QuickCaptureStyleConfig>(() => loadCaptureStyle());
@@ -221,6 +222,42 @@ export const SettingsView: React.FC = () => {
       unsubProgress?.();
     };
   }, []);
+
+  // 打开「关于 Nub」页时自动静默检测一次新版本，检测到新版立即显示「一键更新至 vX.Y.Z」
+  useEffect(() => {
+    if (tab !== 'about' || !desktopBridgeReady || autoCheckedAboutRef.current) return;
+    autoCheckedAboutRef.current = true;
+    const bridge = (
+      window as unknown as {
+        nubDesktop?: {
+          checkForUpdates?: () => Promise<{
+            currentVersion: string;
+            latestVersion?: string;
+            hasUpdate?: boolean;
+            downloadUrl?: string;
+            error?: string;
+          }>;
+        };
+      }
+    ).nubDesktop;
+    if (!bridge?.checkForUpdates) return;
+    setCheckingUpdate(true);
+    bridge
+      .checkForUpdates()
+      .then((r) => {
+        if (!r) return;
+        if (r.error) {
+          setUpdateMsg(r.error);
+        } else if (r.hasUpdate && r.downloadUrl && r.latestVersion) {
+          setAvailableUpdate({ latestVersion: r.latestVersion, downloadUrl: r.downloadUrl });
+          setUpdateMsg(`发现新版本 v${r.latestVersion}`);
+        } else {
+          setUpdateMsg(`已是最新版本 v${r.currentVersion}`);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setCheckingUpdate(false));
+  }, [tab, desktopBridgeReady]);
 
   const backupFileRef = useRef<HTMLInputElement>(null);
   const prefs = snapshot.prefs;

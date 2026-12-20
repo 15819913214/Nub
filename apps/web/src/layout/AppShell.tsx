@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   Compass,
+  Download,
   ExternalLink,
   FolderPlus,
   History,
@@ -68,6 +69,7 @@ export const AppShell: React.FC = () => {
     searchQuery,
     setSearchQuery,
     toast,
+    showToast,
     dismissToast,
     undo,
     mutate,
@@ -101,6 +103,13 @@ export const AppShell: React.FC = () => {
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closeRemember, setCloseRemember] = useState(true);
 
+  // 客户端版本 & 启动自动检测新版本一键更新状态
+  const [clientVersion, setClientVersion] = useState('1.2.1');
+  const [pendingUpdate, setPendingUpdate] = useState<{ latestVersion: string; downloadUrl: string } | null>(null);
+  const [topbarUpdating, setTopbarUpdating] = useState(false);
+  const [topbarUpdatePct, setTopbarUpdatePct] = useState(0);
+  const [topbarUpdatePhase, setTopbarUpdatePhase] = useState('');
+
   const shellRef = useRef<HTMLDivElement>(null);
   const lastTaskIdRef = useRef<string | null>(null);
   if (selectedTaskId) lastTaskIdRef.current = selectedTaskId;
@@ -110,19 +119,75 @@ export const AppShell: React.FC = () => {
   const detailDrawerAnim = useAnimatedPresence(Boolean(selectedTaskId), 195);
   const closeModalAnim = useAnimatedPresence(closeConfirmOpen, 195);
 
-  // 订阅 Electron 主进程首次关闭询问请求（点右上角 × 时决定隐藏到托盘还是彻底退出）
+  // 订阅 Electron 主进程首次关闭询问请求 & 自动更新通知/进度
   useEffect(() => {
     const bridge = (
       window as unknown as {
-        nubDesktop?: { onCloseConfirmRequest?: (cb: () => void) => () => void };
+        nubDesktop?: {
+          isNative?: boolean;
+          getDesktopSettings?: () => Promise<{ appVersion?: string }>;
+          onCloseConfirmRequest?: (cb: () => void) => () => void;
+          onUpdateAvailable?: (cb: (info: { latestVersion?: string; downloadUrl?: string; hasUpdate?: boolean }) => void) => () => void;
+          onUpdateProgress?: (cb: (p: { phase: string; percent?: number; message?: string }) => void) => () => void;
+        };
       }
     ).nubDesktop;
-    if (!bridge?.onCloseConfirmRequest) return;
-    return bridge.onCloseConfirmRequest(() => {
+    if (!bridge) return;
+
+    bridge.getDesktopSettings?.().then((st) => {
+      if (st?.appVersion) setClientVersion(st.appVersion);
+    }).catch(() => {});
+
+    const unsubClose = bridge.onCloseConfirmRequest?.(() => {
       setCloseRemember(true);
       setCloseConfirmOpen(true);
     });
+    const unsubAvail = bridge.onUpdateAvailable?.((info) => {
+      if (info?.hasUpdate && info.latestVersion && info.downloadUrl) {
+        setPendingUpdate({ latestVersion: info.latestVersion, downloadUrl: info.downloadUrl });
+      }
+    });
+    const unsubProg = bridge.onUpdateProgress?.((p) => {
+      if (typeof p.percent === 'number') setTopbarUpdatePct(p.percent);
+      setTopbarUpdatePhase(p.phase || '');
+      if (p.phase === 'error' || p.phase === 'up-to-date') {
+        setTopbarUpdating(false);
+      }
+    });
+
+    return () => {
+      unsubClose?.();
+      unsubAvail?.();
+      unsubProg?.();
+    };
   }, []);
+
+  const handleTopbarOneClickUpdate = async () => {
+    if (!pendingUpdate || topbarUpdating) return;
+    const bridge = (
+      window as unknown as {
+        nubDesktop?: {
+          downloadAndInstallUpdate?: (opts?: { downloadUrl?: string; latestVersion?: string }) => Promise<{
+            ok: boolean;
+            error?: string;
+            message?: string;
+          }>;
+        };
+      }
+    ).nubDesktop;
+    if (!bridge?.downloadAndInstallUpdate) return;
+    setTopbarUpdating(true);
+    setTopbarUpdatePct(0);
+    setTopbarUpdatePhase('downloading');
+    const res = await bridge.downloadAndInstallUpdate(pendingUpdate);
+    if (!res.ok) {
+      setTopbarUpdating(false);
+      showToast({ message: res.error || '自动更新失败', error: true });
+    } else if (res.message) {
+      setTopbarUpdating(false);
+      showToast({ message: res.message });
+    }
+  };
 
   const handleResolveClose = (action: 'tray' | 'quit') => {
     setCloseConfirmOpen(false);
@@ -303,7 +368,7 @@ export const AppShell: React.FC = () => {
                     </span>
                     <span>Nub</span>
                     <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md" style={{ background: 'var(--surface-container)', color: 'var(--primary)' }}>
-                      v4
+                      v{clientVersion}
                     </span>
                   </a>
                   <button
@@ -582,6 +647,24 @@ export const AppShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5">
+            {pendingUpdate && (
+              <button
+                type="button"
+                data-topbar-auto-update="true"
+                disabled={topbarUpdating}
+                onClick={() => void handleTopbarOneClickUpdate()}
+                className="nub-btn-prism h-8 px-3 rounded-xl text-xs font-semibold disabled:opacity-75"
+              >
+                <Download size={13} />
+                <span>
+                  {topbarUpdating
+                    ? topbarUpdatePhase === 'installing'
+                      ? '安装重启中…'
+                      : `更新中 ${topbarUpdatePct}%`
+                    : `更新 v${pendingUpdate.latestVersion}`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setOnboardingOpen(true)}

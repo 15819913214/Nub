@@ -179,6 +179,19 @@ html, body {
   scrollbar-gutter: stable;
 }
 
+/* 独立桌面小窗（桌面便签 / 全局快记窗）：彻底清除浅色底与右侧 17px 滚动条占位槽，杜绝白边、灰边、右侧无法拉伸及侧边标题被截半 */
+html[data-widget-window="true"],
+html[data-widget-window="true"] body,
+html[data-widget-window="true"] #root {
+  background: transparent !important;
+  scrollbar-gutter: auto !important;
+  overflow: hidden !important;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
 .nub-app-root {
   background-color: var(--surface);
   background-image:

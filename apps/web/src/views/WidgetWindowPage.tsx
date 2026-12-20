@@ -1,9 +1,9 @@
 /**
  * Windows 原生独立桌面便签 / 桌面日历小窗视图（路由：/widget/sticky/:id）
- * 1. 主进程坐标驱动拖拽移动 + 八向自由边缘拉伸缩放（含指针捕获与失焦自动释放，彻底杜绝卡死）
- * 2. 便签标题居中对齐（支持双击原地编辑标题），吸附/透明度/固定展示/穿透合并收拢于右上角统一控制
- * 3. 四边隐藏停靠时完整、清晰地显示便签标题（左右侧采用清晰竖排中文标题，上下侧水平居中）
- * 4. 界面极度清爽，无任何多余状态与教学提示文案
+ * 1. 彻底无头部后层白框、无四周灰边（零 DWM setOpacity 冲突 + 清除 scrollbar-gutter）
+ * 2. 主进程坐标驱动平滑拖拽 + 多便签边缘间距吸附 + 八向（含右侧）畅通自由拉伸缩放
+ * 3. 标题绝对居中（双击改名），右上角独立高层设置面板统一收拢吸附/固定/穿透/透明度，100% 可点击不遮挡
+ * 4. 屏幕四边停靠耳依据标题长度自适应撑足尺寸，完整展示便签标题绝不截半
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { useRoute } from 'wouter';
@@ -34,6 +34,8 @@ interface DesktopBridge {
   endStickyResize?: (noteId: string) => void;
   setStickyAutoDock?: (noteId: string, enabled: boolean) => void;
   setStickyHoverMode?: (noteId: string, mode: HoverMode) => void;
+  setStickyTitle?: (noteId: string, title: string) => void;
+  expandStickyTemporarily?: (noteId: string) => void;
   dockStickyWindow?: (noteId: string, edge: DockEdge) => void;
   setStickyOpacity?: (noteId: string, opacity: number) => void;
   setStickyClickThrough?: (noteId: string, locked: boolean) => void;
@@ -82,7 +84,7 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
   const [hoverMode, setHoverMode] = useState<HoverMode>('always-open');
   const [collapsed, setCollapsed] = useState<boolean>(false);
   const [mergeHover, setMergeHover] = useState<boolean>(false);
-  const [opacity, setOpacity] = useState<number>(0.96);
+  const [opacity, setOpacity] = useState<number>(note?.opacity ?? 0.96);
   const [clickThrough, setClickThrough] = useState<boolean>(false);
   const [toolsOpen, setToolsOpen] = useState<boolean>(false);
 
@@ -95,35 +97,40 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const resizingRef = useRef(false);
   const rafMoveRef = useRef<number | null>(null);
-  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
+  const toolsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const toolsPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const bridge =
     typeof window !== 'undefined'
       ? (window as unknown as { nubDesktop?: DesktopBridge }).nubDesktop
       : undefined;
 
+  // 强制标记为独立桌面小窗，彻底清空 html/body 背景与 scrollbar-gutter
   useEffect(() => {
+    document.documentElement.dataset.widgetWindow = 'true';
     const prevHtmlBg = document.documentElement.style.background;
     const prevBodyBg = document.body.style.background;
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
     document.body.style.overflow = 'hidden';
     return () => {
+      delete document.documentElement.dataset.widgetWindow;
       document.documentElement.style.background = prevHtmlBg;
       document.body.style.background = prevBodyBg;
     };
   }, []);
 
-  // 点击右上角收纳面板外部自动关闭
+  // 点击设置按钮和设置面板以外的区域时自动关闭面板
   useEffect(() => {
     if (!toolsOpen) return;
     const onDown = (e: PointerEvent) => {
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
-        setToolsOpen(false);
-      }
+      const target = e.target as Node;
+      if (toolsBtnRef.current?.contains(target)) return;
+      if (toolsPopoverRef.current?.contains(target)) return;
+      setToolsOpen(false);
     };
-    window.addEventListener('pointerdown', onDown);
-    return () => window.removeEventListener('pointerdown', onDown);
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
   }, [toolsOpen]);
 
   // 订阅主进程权威状态同步
@@ -147,6 +154,20 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
     });
   }, [bridge]);
 
+  // 同步当前激活标题给主进程，以便屏幕四边停靠耳精准计算完整标题尺寸
+  const activeTabTitle = (() => {
+    if (!note) return '';
+    const tabs = note.tabs && note.tabs.length > 0 ? note.tabs : null;
+    const active = tabs ? tabs.find((t) => t.id === note.activeTabId) ?? tabs[0] : null;
+    return active?.title ?? note.title ?? '';
+  })();
+
+  useEffect(() => {
+    if (note && activeTabTitle) {
+      bridge?.setStickyTitle?.(note.id, activeTabTitle);
+    }
+  }, [bridge, note?.id, activeTabTitle]);
+
   // 丝滑自定义桌面窗口拖拽移动 + 八向自由拉伸缩放（带失焦/松键双保险，彻底防卡死）
   useEffect(() => {
     const finishInteraction = () => {
@@ -167,7 +188,6 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
 
     const onMove = (e: PointerEvent) => {
       if (!bridge?.isNative) return;
-      // 鼠标主键已松开但漏收 pointerup 时立即自动结束，防止卡死
       if ((draggingRef.current || resizingRef.current || dragStartRef.current) && e.buttons === 0) {
         finishInteraction();
         return;
@@ -213,7 +233,9 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
 
   const beginDragPointer = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0 || editingTabId || resizingRef.current) return;
-    if ((e.target as HTMLElement).closest('button, input, textarea, [data-sticky-tools-popover]')) return;
+    if ((e.target as HTMLElement).closest('button, input, textarea, [data-sticky-tools-popover], [data-sticky-tools-area]')) {
+      return;
+    }
     if (!bridge?.isNative) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -226,6 +248,7 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
   const beginResizePointer = (edge: ResizeEdge) => (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0 || !bridge?.isNative || collapsed) return;
     e.stopPropagation();
+    e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -237,16 +260,12 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
   };
 
   if (!ready) {
-    return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#0f1419]/95 text-slate-300 text-xs rounded-2xl">
-        加载中…
-      </div>
-    );
+    return <div className="h-screen w-screen bg-transparent" />;
   }
 
   if (!note) {
     return (
-      <div className="h-screen w-screen flex flex-col items-center justify-center gap-2 bg-[#0f1419]/95 text-slate-300 text-xs p-4 text-center rounded-2xl border border-amber-300/35">
+      <div className="h-screen w-screen flex flex-col items-center justify-center gap-2 bg-[#0f1419]/95 text-slate-300 text-xs p-4 text-center rounded-[14px]">
         <div className="text-amber-300 font-bold">便签已关闭</div>
         <button
           type="button"
@@ -292,6 +311,7 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
     const patch: Partial<typeof note> = { tabs: nextTabs };
     if (tabId === activeTab.id || tabs.length === 1) {
       patch.title = trimmed;
+      bridge?.setStickyTitle?.(note.id, trimmed);
     }
     updateStickyNote(note.id, patch);
   };
@@ -315,36 +335,44 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
     bridge?.setStickyAutoDock?.(note.id, next);
   };
 
-  // ==================== 视图 A：四边吸附收起态（停靠屏幕侧面时始终清晰显示便签标题） ====================
+  // ==================== 视图 A：四边吸附收起态（完整清晰展示便签标题，绝不截半） ====================
   if (dockedEdge && collapsed) {
     const isHorizontal = dockedEdge === 'top' || dockedEdge === 'bottom';
     const radiusMap: Record<Exclude<DockEdge, null>, string> = {
-      right: '14px 0 0 14px',
-      left: '0 14px 14px 0',
-      top: '0 0 14px 14px',
-      bottom: '14px 14px 0 0',
+      right: '12px 0 0 12px',
+      left: '0 12px 12px 0',
+      top: '0 0 12px 12px',
+      bottom: '12px 12px 0 0',
     };
     return (
       <div
         onPointerDown={beginDragPointer}
-        className="h-screen w-screen flex items-center justify-center cursor-grab active:cursor-grabbing select-none overflow-hidden px-1 py-2"
+        className="h-screen w-screen flex items-center justify-center cursor-grab active:cursor-grabbing select-none overflow-hidden"
         style={{
-          background: 'linear-gradient(180deg, rgba(19, 27, 32, 0.96), rgba(10, 15, 19, 0.98))',
-          border: '1.5px solid rgba(245, 196, 81, 0.78)',
+          opacity,
+          background: 'linear-gradient(180deg, #131c22, #0b1015)',
           borderRadius: radiusMap[dockedEdge],
-          boxShadow: '0 0 18px rgba(245, 196, 81, 0.28)',
           color: '#f8d57e',
         }}
       >
         <div
           data-docked-title="true"
-          className={`flex items-center justify-center gap-1 text-[12px] font-bold tracking-wider ${
-            isHorizontal ? 'flex-row max-w-full px-2' : 'flex-col max-h-full py-1'
+          className={`flex items-center justify-center w-full h-full ${
+            isHorizontal ? 'px-3' : 'py-3'
           }`}
         >
           <span
-            className={isHorizontal ? 'truncate max-w-[200px]' : 'overflow-hidden text-ellipsis max-h-[196px] leading-tight'}
-            style={isHorizontal ? undefined : { writingMode: 'vertical-rl', textOrientation: 'upright' }}
+            className="text-[12.5px] font-bold whitespace-nowrap"
+            style={
+              isHorizontal
+                ? { letterSpacing: '0.06em', lineHeight: '1.2' }
+                : {
+                    writingMode: 'vertical-rl',
+                    textOrientation: 'upright',
+                    letterSpacing: '0.1em',
+                    lineHeight: '1.2',
+                  }
+            }
           >
             {activeTab.title}
           </span>
@@ -353,13 +381,12 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
     );
   }
 
-  // ==================== 视图 B：非贴边时的「悬停自动展开/隐藏」折叠标题条 ====================
+  // ==================== 视图 B：展开态 / 悬停折叠标题条（零灰边、零白框、八向畅通拉伸、独立顶层设置面板） ====================
   const isTitleOnlyCollapsed = !dockedEdge && hoverMode === 'hover-expand' && collapsed;
 
   return (
     <div
-      className="h-screen w-screen p-[4px] box-border relative"
-      style={!bridge?.isNative ? { opacity } : undefined}
+      className="h-screen w-screen p-0 m-0 box-border relative overflow-hidden bg-transparent"
       onMouseEnter={() => {
         if (!bridge?.isNative && hoverMode === 'hover-expand') setCollapsed(false);
       }}
@@ -367,48 +394,48 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
         if (!bridge?.isNative && hoverMode === 'hover-expand') setCollapsed(true);
       }}
     >
-      {/* 八向自由拉伸缩放隐形热区（仅展开态生效，支持四边+四角任意自由拖拽调整尺寸） */}
+      {/* 八向自由拉伸缩放隐形热区（右侧从顶栏下方贯穿到底部，绝不遮挡右上角按钮，亦不被滚动条槽干扰） */}
       {!isTitleOnlyCollapsed && bridge?.isNative && (
         <>
-          <div onPointerDown={beginResizePointer('n')} className="fixed top-0 left-3 right-3 h-[6px] cursor-ns-resize z-40" />
-          <div onPointerDown={beginResizePointer('s')} className="fixed bottom-0 left-3 right-3 h-[6px] cursor-ns-resize z-40" />
-          <div onPointerDown={beginResizePointer('w')} className="fixed left-0 top-3 bottom-3 w-[6px] cursor-ew-resize z-40" />
-          <div onPointerDown={beginResizePointer('e')} className="fixed right-0 top-3 bottom-3 w-[6px] cursor-ew-resize z-40" />
-          <div onPointerDown={beginResizePointer('nw')} className="fixed top-0 left-0 w-3 h-3 cursor-nwse-resize z-50" />
-          <div onPointerDown={beginResizePointer('ne')} className="fixed top-0 right-0 w-3 h-3 cursor-nesw-resize z-50" />
-          <div onPointerDown={beginResizePointer('sw')} className="fixed bottom-0 left-0 w-3 h-3 cursor-nesw-resize z-50" />
+          <div data-sticky-resize="n" onPointerDown={beginResizePointer('n')} className="fixed top-0 left-3 right-3 h-[6px] cursor-ns-resize z-[60]" />
+          <div data-sticky-resize="s" onPointerDown={beginResizePointer('s')} className="fixed bottom-0 left-3 right-3 h-[8px] cursor-ns-resize z-[60]" />
+          <div data-sticky-resize="w" onPointerDown={beginResizePointer('w')} className="fixed left-0 top-3 bottom-3 w-[8px] cursor-ew-resize z-[60]" />
+          <div data-sticky-resize="e" onPointerDown={beginResizePointer('e')} className="fixed right-0 top-[36px] bottom-3 w-[8px] cursor-ew-resize z-[60]" />
+          <div data-sticky-resize="nw" onPointerDown={beginResizePointer('nw')} className="fixed top-0 left-0 w-3 h-3 cursor-nwse-resize z-[70]" />
+          <div data-sticky-resize="ne" onPointerDown={beginResizePointer('ne')} className="fixed top-0 right-0 w-2 h-2 cursor-nesw-resize z-[70]" />
+          <div data-sticky-resize="sw" onPointerDown={beginResizePointer('sw')} className="fixed bottom-0 left-0 w-3 h-3 cursor-nesw-resize z-[70]" />
           <div
+            data-sticky-resize="se"
             data-sticky-resize-se="true"
             onPointerDown={beginResizePointer('se')}
-            className="fixed bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-50 flex items-end justify-end p-1"
+            className="fixed bottom-0 right-0 w-3.5 h-3.5 cursor-nwse-resize z-[70] flex items-end justify-end p-[3px]"
           >
-            <span className="block w-2 h-2 border-r-2 border-b-2 border-amber-300/45 rounded-br-[2px]" />
+            <span className="block w-1.5 h-1.5 border-r-[1.5px] border-b-[1.5px] border-amber-300/45 rounded-br-[2px]" />
           </div>
         </>
       )}
 
+      {/* 主便签无边框纯洁卡片：彻底去除外圈灰色阴影与常规外边框，透明度由 CSS opacity 控制，根治 Windows 头部白框与四周灰边 */}
       <div
-        className={`h-full w-full flex flex-col overflow-hidden text-slate-100 select-none rounded-[18px] relative transition-colors ${
-          mergeHover ? 'ring-2 ring-amber-400' : ''
-        }`}
+        data-sticky-card="true"
+        className="h-full w-full flex flex-col overflow-hidden text-slate-100 select-none rounded-[14px] relative"
         style={{
-          background: 'linear-gradient(165deg, rgba(16, 22, 27, 0.95), rgba(9, 13, 17, 0.97))',
-          border: mergeHover
-            ? '2px solid #f5c451'
-            : clickThrough
-              ? '1.5px dashed rgba(110, 240, 189, 0.55)'
-              : '1px solid rgba(245, 196, 81, 0.44)',
+          opacity,
+          background: 'linear-gradient(168deg, #121a20, #0a0f14)',
+          border: 'none',
           boxShadow: mergeHover
-            ? '0 0 28px rgba(245, 196, 81, 0.52), inset 0 1px 0 rgba(255,255,255,0.28)'
-            : '0 14px 36px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.16)',
+            ? 'inset 0 0 0 2px #f5c451'
+            : clickThrough
+              ? 'inset 0 0 0 1.5px rgba(110, 240, 189, 0.5)'
+              : 'none',
         }}
       >
-        {/* ==================== 顶栏：居中对齐标题（双击改名） + 右上角统一收拢功能区 ==================== */}
+        {/* ==================== 顶栏：绝对居中标题（双击改名） + 右上角控制按钮（无 transform 堆叠陷阱） ==================== */}
         <div
           onPointerDown={beginDragPointer}
-          className="relative min-h-[38px] px-14 py-1.5 flex items-center justify-center border-b border-white/10 shrink-0 cursor-grab active:cursor-grabbing"
+          className="relative z-30 h-[38px] px-14 flex items-center justify-center border-b border-white/[0.08] shrink-0 cursor-grab active:cursor-grabbing"
           style={{
-            background: 'linear-gradient(90deg, rgba(245, 196, 81, 0.14), rgba(110, 240, 189, 0.04))',
+            background: 'linear-gradient(90deg, rgba(245, 196, 81, 0.12), rgba(110, 240, 189, 0.04))',
           }}
         >
           {/* 居中标题 / 多标头切换区 */}
@@ -431,11 +458,10 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
                     setEditingTabId(tb.id);
                     setTitleDraft(tb.title);
                   }}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-0.5 rounded-lg text-[12px] font-bold shrink-0 transition-all"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-0.5 rounded-lg text-[12px] font-bold shrink-0 transition-colors"
                   style={{
-                    background: isActive ? 'rgba(245, 196, 81, 0.22)' : 'rgba(255,255,255,0.06)',
+                    background: isActive ? 'rgba(245, 196, 81, 0.2)' : 'rgba(255,255,255,0.06)',
                     color: isActive ? '#f8d57e' : 'rgba(203, 213, 225, 0.72)',
-                    border: isActive ? '1px solid rgba(245, 196, 81, 0.45)' : '1px solid transparent',
                   }}
                 >
                   {isEditing ? (
@@ -448,10 +474,10 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
                         if (e.key === 'Enter') commitTitleRename(tb.id);
                         if (e.key === 'Escape') setEditingTabId(null);
                       }}
-                      className="w-[124px] text-center bg-black/55 text-amber-100 text-[12px] font-bold px-1.5 py-0.5 rounded outline-none border border-amber-300/70"
+                      className="w-[124px] text-center bg-black/60 text-amber-100 text-[12px] font-bold px-1.5 py-0.5 rounded outline-none border border-amber-300/70"
                     />
                   ) : (
-                    <span className="truncate max-w-[148px] text-center">{tb.title}</span>
+                    <span className="truncate max-w-[164px] text-center">{tb.title}</span>
                   )}
 
                   {tabs.length > 1 && isActive && !isEditing && (
@@ -472,20 +498,28 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
             })}
           </div>
 
-          {/* 右上角统一收拢区：合并控制菜单按钮（吸附 / 透明度 / 固定 / 穿透）+ 关闭 */}
+          {/* 右上角功能入口与关闭按钮（使用 inset-y-0 flex items-center，绝不使用 transform 破坏 z-index 堆叠） */}
           <div
-            ref={toolsMenuRef}
             data-sticky-tools-area="true"
-            className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5"
+            className="absolute right-2 inset-y-0 flex items-center gap-1"
+            onPointerDown={(e) => e.stopPropagation()}
           >
             <button
+              ref={toolsBtnRef}
               type="button"
               data-sticky-tools-toggle="true"
-              onClick={() => setToolsOpen((v) => !v)}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isTitleOnlyCollapsed) {
+                  bridge?.expandStickyTemporarily?.(note.id);
+                  setCollapsed(false);
+                }
+                setToolsOpen((v) => !v);
+              }}
               title="便签设置"
               className="w-6 h-6 rounded-md flex items-center justify-center cursor-pointer transition-colors"
               style={{
-                background: toolsOpen ? 'rgba(245, 196, 81, 0.24)' : 'rgba(255,255,255,0.06)',
+                background: toolsOpen ? 'rgba(245, 196, 81, 0.28)' : 'rgba(255,255,255,0.07)',
                 color: toolsOpen ? '#f8d57e' : '#cbd5e1',
               }}
             >
@@ -494,99 +528,112 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
 
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
+                e.stopPropagation();
                 removeStickyNote(note.id);
                 bridge?.closeStickyWindow?.(note.id);
                 window.close();
               }}
               title="关闭"
-              className="w-6 h-6 rounded-md flex items-center justify-center hover:bg-rose-500/20 hover:text-rose-300 text-slate-300 cursor-pointer"
+              className="w-6 h-6 rounded-md flex items-center justify-center hover:bg-rose-500/25 hover:text-rose-300 text-slate-300 cursor-pointer"
             >
               <X size={13} />
             </button>
-
-            {/* 右上角收拢弹出面板：吸附 / 固定展示 / 穿透 / 透明度 全部统一放置 */}
-            {toolsOpen && (
-              <div
-                data-sticky-tools-popover="true"
-                className="absolute right-0 top-8 z-50 w-[204px] p-2 rounded-xl border space-y-2 shadow-2xl nub-animate-in"
-                style={{
-                  background: 'rgba(13, 19, 24, 0.98)',
-                  borderColor: 'rgba(245, 196, 81, 0.42)',
-                }}
-              >
-                <div className="grid grid-cols-3 gap-1">
-                  <button
-                    type="button"
-                    data-sticky-tool="autodock"
-                    onClick={toggleAutoDock}
-                    className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[10px] font-medium cursor-pointer transition-colors"
-                    style={{
-                      background: autoDock ? 'rgba(245, 196, 81, 0.22)' : 'rgba(255,255,255,0.05)',
-                      color: autoDock ? '#f8d57e' : '#94a3b8',
-                    }}
-                  >
-                    <Magnet size={13} />
-                    <span>吸附</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-sticky-tool="hovermode"
-                    onClick={toggleHoverMode}
-                    className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[10px] font-medium cursor-pointer transition-colors"
-                    style={{
-                      background: hoverMode === 'always-open' ? 'rgba(110, 240, 189, 0.2)' : 'rgba(255,255,255,0.05)',
-                      color: hoverMode === 'always-open' ? '#6ef0bd' : '#cbd5e1',
-                    }}
-                  >
-                    {hoverMode === 'hover-expand' ? <PanelTopClose size={13} /> : <PanelTopOpen size={13} />}
-                    <span>{hoverMode === 'hover-expand' ? '悬停' : '固定'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-sticky-tool="clickthrough"
-                    disabled={!bridge?.isNative}
-                    onClick={() => {
-                      setClickThrough(true);
-                      setToolsOpen(false);
-                      bridge?.setStickyClickThrough?.(note.id, true);
-                    }}
-                    className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[10px] font-medium cursor-pointer transition-colors disabled:opacity-40"
-                    style={{
-                      background: clickThrough ? 'rgba(110, 240, 189, 0.22)' : 'rgba(255,255,255,0.05)',
-                      color: clickThrough ? '#6ef0bd' : '#cbd5e1',
-                    }}
-                  >
-                    <Lock size={13} />
-                    <span>穿透</span>
-                  </button>
-                </div>
-
-                {/* 透明度统一收拢控制 */}
-                <div className="pt-1.5 border-t border-white/10 flex items-center gap-2 text-[10.5px] text-slate-300">
-                  <Eye size={12} className="text-amber-300 shrink-0" />
-                  <input
-                    type="range"
-                    min={45}
-                    max={100}
-                    value={Math.round(opacity * 100)}
-                    onChange={(e) => handleOpacityChange(Number(e.target.value) / 100)}
-                    className="flex-1 accent-amber-400 cursor-pointer h-1"
-                  />
-                  <span className="font-mono tabular-nums w-8 text-right text-amber-300">
-                    {Math.round(opacity * 100)}%
-                  </span>
-                </div>
-              </div>
-            )}
           </div>
         </div>
 
-        {/* 展开态展示主体内容（无任何多余底部状态条或穿透提示横幅） */}
+        {/* ==================== 独立提升至根卡片最高层级的右上角设置面板（100% 位于所有任务内容之上可点击） ==================== */}
+        {toolsOpen && !isTitleOnlyCollapsed && (
+          <div
+            ref={toolsPopoverRef}
+            data-sticky-tools-popover="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-2 top-[42px] z-[90] w-[212px] p-2.5 rounded-xl space-y-2.5 shadow-2xl"
+            style={{
+              background: '#0f171d',
+              border: '1px solid rgba(245, 196, 81, 0.35)',
+              boxShadow: '0 14px 30px rgba(0,0,0,0.65)',
+            }}
+          >
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                data-sticky-tool="autodock"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleAutoDock();
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[10.5px] font-medium cursor-pointer transition-colors"
+                style={{
+                  background: autoDock ? 'rgba(245, 196, 81, 0.24)' : 'rgba(255,255,255,0.06)',
+                  color: autoDock ? '#f8d57e' : '#94a3b8',
+                }}
+              >
+                <Magnet size={13} />
+                <span>吸附</span>
+              </button>
+
+              <button
+                type="button"
+                data-sticky-tool="hovermode"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleHoverMode();
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[10.5px] font-medium cursor-pointer transition-colors"
+                style={{
+                  background: hoverMode === 'always-open' ? 'rgba(110, 240, 189, 0.22)' : 'rgba(255,255,255,0.06)',
+                  color: hoverMode === 'always-open' ? '#6ef0bd' : '#cbd5e1',
+                }}
+              >
+                {hoverMode === 'hover-expand' ? <PanelTopClose size={13} /> : <PanelTopOpen size={13} />}
+                <span>{hoverMode === 'hover-expand' ? '悬停' : '固定'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-sticky-tool="clickthrough"
+                disabled={!bridge?.isNative}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setClickThrough(true);
+                  setToolsOpen(false);
+                  bridge?.setStickyClickThrough?.(note.id, true);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-lg text-[10.5px] font-medium cursor-pointer transition-colors disabled:opacity-40"
+                style={{
+                  background: clickThrough ? 'rgba(110, 240, 189, 0.24)' : 'rgba(255,255,255,0.06)',
+                  color: clickThrough ? '#6ef0bd' : '#cbd5e1',
+                }}
+              >
+                <Lock size={13} />
+                <span>穿透</span>
+              </button>
+            </div>
+
+            {/* 透明度滑块统一控制 */}
+            <div className="pt-2 border-t border-white/10 flex items-center gap-2 text-[11px] text-slate-300">
+              <Eye size={12} className="text-amber-300 shrink-0" />
+              <input
+                data-sticky-tool="opacity"
+                type="range"
+                min={45}
+                max={100}
+                value={Math.round(opacity * 100)}
+                onChange={(e) => handleOpacityChange(Number(e.target.value) / 100)}
+                className="flex-1 accent-amber-400 cursor-pointer h-1.5"
+              />
+              <span className="font-mono tabular-nums w-8 text-right text-amber-300">
+                {Math.round(opacity * 100)}%
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* 展开态展示主体内容（含多主线/支线展开收缩、双击编辑、拖拽排序与右下角关系图切换） */}
         {!isTitleOnlyCollapsed && (
-          <div className="flex-1 min-h-0">
+          <div className="flex-1 min-h-0 relative z-10">
             <QuestHudBody
               tab={activeTab}
               expandedQueue={Boolean(note.expandedQueue)}

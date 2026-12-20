@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('nubDesktop', {
   endStickyResize: (noteId) => ipcRenderer.send('nub:sticky-resize-end', { noteId }),
   setStickyAutoDock: (noteId, enabled) => ipcRenderer.send('nub:sticky-auto-dock', { noteId, enabled: Boolean(enabled) }),
   setStickyHoverMode: (noteId, mode) => ipcRenderer.send('nub:sticky-hover-mode', { noteId, mode }),
+  setStickyTitle: (noteId, title) => ipcRenderer.send('nub:sticky-title', { noteId, title: String(title || '') }),
+  expandStickyTemporarily: (noteId) => ipcRenderer.send('nub:sticky-expand', { noteId }),
   dockStickyWindow: (noteId, edge) => ipcRenderer.send('nub:dock-sticky', { noteId, edge }),
   setStickyOpacity: (noteId, opacity) => ipcRenderer.send('nub:opacity-sticky', { noteId, opacity }),
   setStickyClickThrough: (noteId, locked) => ipcRenderer.send('nub:clickthrough-sticky', { noteId, locked }),
@@ -64,6 +66,11 @@ contextBridge.exposeInMainWorld('nubDesktop', {
   setCloseBehavior: (behavior) => ipcRenderer.invoke('nub:set-close-behavior', behavior),
   checkForUpdates: () => ipcRenderer.invoke('nub:check-updates'),
   downloadAndInstallUpdate: (opts) => ipcRenderer.invoke('nub:download-and-install-update', opts),
+  onUpdateAvailable: (cb) => {
+    const handler = (_ev, payload) => cb(payload);
+    ipcRenderer.on('nub:update-available', handler);
+    return () => ipcRenderer.removeListener('nub:update-available', handler);
+  },
   onUpdateProgress: (cb) => {
     const handler = (_ev, payload) => cb(payload);
     ipcRenderer.on('nub:update-progress', handler);
