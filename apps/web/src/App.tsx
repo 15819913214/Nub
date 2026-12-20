@@ -13,6 +13,12 @@ const WidgetWindowPage = lazy(() =>
 const QuickCaptureWindowPage = lazy(() =>
   import('./views/QuickCaptureWindowPage').then((m) => ({ default: m.QuickCaptureWindowPage }))
 );
+const DockBarWindowPage = lazy(() =>
+  import('./views/DockBarWindowPage').then((m) => ({ default: m.DockBarWindowPage }))
+);
+const ReminderToastWindowPage = lazy(() =>
+  import('./views/ReminderToastWindowPage').then((m) => ({ default: m.ReminderToastWindowPage }))
+);
 
 const PageFallback: React.FC = () => {
   const isWidget =
@@ -49,6 +55,8 @@ const AppRoutes: React.FC = () => {
         <Route path="/app/:rest*" component={WorkspaceApp} />
         <Route path="/widget/sticky/:id" component={WidgetWindowPage} />
         <Route path="/widget/capture" component={QuickCaptureWindowPage} />
+        <Route path="/widget/dock-bar/:edge" component={DockBarWindowPage} />
+        <Route path="/widget/reminder" component={ReminderToastWindowPage} />
         <Route>{() => <LandingPage onEnterApp={enterApp} />}</Route>
       </Switch>
     </Suspense>

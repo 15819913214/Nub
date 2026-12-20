@@ -7,30 +7,34 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { openDB, type IDBPDatabase } from 'idb';
 import {
+  BUILTIN_TODAY_FOCUS_ID,
   Board,
+  DEFAULT_TODAY_FOCUS_FILTER,
   applyMutation,
   createEmptySnapshot,
   newId,
+  resolveFilterId,
   todayStr,
   undoBatch,
   type AiConfig,
   type AiUsageRecord,
   type MutationOp,
   type NubSnapshot,
+  type SavedFilter,
   type Task,
 } from '@nub/core';
 import { createSeedSnapshot } from './seed';
 import { applyAppAppearance, playCompleteSound } from '../theme/engine';
 import { getLocalSeededAiConfig } from '../services/aiClient';
 
-export type AppView = 'next' | 'folder' | 'calendar' | 'done' | 'search' | 'settings' | 'plugin';
+export type AppView = 'next' | 'smart' | 'folder' | 'calendar' | 'done' | 'search' | 'settings' | 'plugin';
 
 export type CalendarWidgetMode = 'day' | 'week' | 'month' | 'year' | 'timeline';
 
 export interface StickyTab {
   id: string;
-  /** 'next' 为待办清单总览，'folder' 为项目/文件夹清单，'task' 为单事项，'calendar' 为桌面日历 */
-  kind: 'next' | 'folder' | 'task' | 'calendar';
+  /** 'next' 为待办清单总览，'folder' 为项目/文件夹清单，'task' 为单事项，'calendar' 为桌面日历，'smart' 为智能筛选/今日焦点聚合 */
+  kind: 'next' | 'folder' | 'task' | 'calendar' | 'smart';
   targetId: string | null;
   title: string;
   accent?: string;
@@ -102,6 +106,11 @@ interface NubContextValue {
   setActiveView: (v: AppView) => void;
   activeFolderId: string | null;
   openFolder: (folderId: string | null, opts?: { mode?: 'list' | 'graph'; highlightTaskId?: string }) => void;
+  activeSmartFilterId: string;
+  openSmartFilter: (filterId: string) => void;
+  smartFilters: SavedFilter[];
+  saveSmartFilter: (filter: SavedFilter) => Promise<SavedFilter>;
+  deleteSmartFilter: (filterId: string) => Promise<void>;
   folderDisplayMode: 'list' | 'graph';
   setFolderDisplayMode: (m: 'list' | 'graph') => void;
   selectedTaskId: string | null;
@@ -245,6 +254,7 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [activeView, setActiveView] = useState<AppView>('next');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [activeSmartFilterId, setActiveSmartFilterId] = useState<string>(BUILTIN_TODAY_FOCUS_ID);
   const [folderDisplayMode, setFolderDisplayMode] = useState<'list' | 'graph'>('list');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [activePluginPage, setActivePluginPage] = useState<{ pluginId: string; pageId: string } | null>(null);
@@ -725,6 +735,60 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [triggerFlash]
   );
 
+  // 合并内置「今日焦点」与用户保存的自定义智能筛选清单
+  const smartFilters = useMemo<SavedFilter[]>(() => {
+    const custom = (snapshot.prefs.filters ?? []).map((f, idx) => ({
+      ...f,
+      id: resolveFilterId(f, idx),
+    }));
+    const hasBuiltin = custom.some((f) => f.id === BUILTIN_TODAY_FOCUS_ID);
+    return hasBuiltin ? custom : [DEFAULT_TODAY_FOCUS_FILTER, ...custom];
+  }, [snapshot.prefs.filters]);
+
+  const openSmartFilter = useCallback((filterId: string) => {
+    setActiveSmartFilterId(filterId);
+    setActiveView('smart');
+  }, []);
+
+  const saveSmartFilter = useCallback(
+    async (filter: SavedFilter): Promise<SavedFilter> => {
+      const normalized: SavedFilter = {
+        ...filter,
+        id: filter.id || newId(),
+        name: filter.name.trim() || '未命名筛选',
+      };
+      const existing = (snapshotRef.current.prefs.filters ?? []).map((f, idx) => ({
+        ...f,
+        id: resolveFilterId(f, idx),
+      }));
+      const idx = existing.findIndex((f) => f.id === normalized.id);
+      const next = idx >= 0 ? existing.map((f, i) => (i === idx ? normalized : f)) : [...existing, normalized];
+      await mutate([{ op: 'prefs.set', prefs: { filters: next } }], {
+        toastMessage: `已保存智能清单「${normalized.name}」`,
+      });
+      return normalized;
+    },
+    [mutate]
+  );
+
+  const deleteSmartFilter = useCallback(
+    async (filterId: string) => {
+      if (filterId === BUILTIN_TODAY_FOCUS_ID) return;
+      const existing = (snapshotRef.current.prefs.filters ?? []).map((f, idx) => ({
+        ...f,
+        id: resolveFilterId(f, idx),
+      }));
+      const next = existing.filter((f) => f.id !== filterId);
+      await mutate([{ op: 'prefs.set', prefs: { filters: next } }], {
+        toastMessage: '已删除智能清单',
+      });
+      if (activeSmartFilterId === filterId) {
+        setActiveSmartFilterId(BUILTIN_TODAY_FOCUS_ID);
+      }
+    },
+    [mutate, activeSmartFilterId]
+  );
+
   const setNextByFolderPersist = useCallback((v: boolean) => {
     setNextByFolder(v);
     localStorage.setItem('nub_next_by_folder', v ? '1' : '0');
@@ -971,8 +1035,8 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const targetId = opts.targetId ?? null;
       const isCal = opts.kind === 'calendar';
       const calMode: CalendarWidgetMode | undefined = isCal ? opts.calendarMode ?? 'day' : undefined;
-      const w = isCal ? 390 : 368;
-      const h = isCal ? 410 : 340;
+      const w = isCal ? 396 : 376;
+      const h = isCal ? 450 : 390;
 
       // 先从 localStorage 同步读取最新列表，避免多窗或竞态导致旧缓存覆盖
       let latestList = stickyNotesRef.current;
@@ -1258,6 +1322,11 @@ export const NubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveView,
     activeFolderId,
     openFolder,
+    activeSmartFilterId,
+    openSmartFilter,
+    smartFilters,
+    saveSmartFilter,
+    deleteSmartFilter,
     folderDisplayMode,
     setFolderDisplayMode,
     selectedTaskId,

@@ -2,7 +2,7 @@
  * 快速添加栏自然语言时间 / 时段 / #标签 / @文件夹 实时词法解析引擎
  * 精准支持中文与英文常用表达，输出高亮区间 (HighlightSpan) 供输入层着色渲染
  */
-import type { DateStr, Due, Folder, TimeStr } from './model';
+import type { DateStr, Due, Folder, TaskPriority, TimeStr } from './model';
 import { todayStr, nowTimeStr } from './model';
 import { daysInMonth, shiftDate } from './repeat';
 import { isoWeekday } from './lunar';
@@ -10,13 +10,14 @@ import { isoWeekday } from './lunar';
 export interface HighlightSpan {
   start: number;
   end: number;
-  kind: 'time' | 'tag' | 'folder';
+  kind: 'time' | 'tag' | 'folder' | 'priority';
   raw: string;
 }
 
 export interface QuickParseResult {
   cleanTitle: string;
   due: Due | null;
+  priority: TaskPriority | null;
   tags: string[];
   folderId: string | null;
   folderName: string | null;
@@ -357,8 +358,21 @@ export function parseQuickAddInput(
     nowTime?: TimeStr;
     weekStart?: 'monday' | 'sunday';
     ignoreTime?: boolean;
+    ignoreAll?: boolean;
   }
 ): QuickParseResult {
+  if (options?.ignoreAll) {
+    return {
+      cleanTitle: text.trim(),
+      due: null,
+      priority: null,
+      tags: [],
+      folderId: null,
+      folderName: null,
+      spans: [],
+    };
+  }
+
   const today = options?.today ?? todayStr();
   const nowTime = options?.nowTime ?? nowTimeStr();
   const weekStart = options?.weekStart ?? 'monday';
@@ -431,6 +445,29 @@ export function parseQuickAddInput(
     }
   }
 
+  // 4. 提取自然语言重要程度（高优先级/高优先/重要/紧急/!高/!1/P1、中优先级/!中/!2/P2、低优先级/!低/!3/P3）
+  let priority: TaskPriority | null = null;
+  {
+    const blocked: Array<[number, number]> = spans.map((s) => [s.start, s.end]);
+    const overlapsBlocked = (s: number, e: number) => blocked.some(([bs, be]) => s < be && e > bs);
+    const prioRe =
+      /(?:高优先级|高优先|很紧急|非常紧急|重要且紧急|[!！](?:高|重要|紧急|1)|(?<![a-zA-Z0-9])p1(?![a-zA-Z0-9])|中优先级|中优先|普通优先|[!！](?:中|2)|(?<![a-zA-Z0-9])p2(?![a-zA-Z0-9])|低优先级|低优先|不紧急|[!！](?:低|3)|(?<![a-zA-Z0-9])p3(?![a-zA-Z0-9]))/gi;
+    for (const m of text.matchAll(prioRe)) {
+      const s = m.index!;
+      const e = s + m[0].length;
+      if (overlapsBlocked(s, e)) continue;
+      const raw = m[0];
+      const low = raw.toLowerCase();
+      if (/高|重要|紧急|1/.test(low)) priority = 'high';
+      else if (/中|普通|2/.test(low)) priority = 'medium';
+      else if (/低|3/.test(low)) priority = 'low';
+      if (priority) {
+        spans.push({ start: s, end: e, kind: 'priority', raw });
+        break;
+      }
+    }
+  }
+
   // 排序区间并从标题中移除识别到的 token
   spans.sort((a, b) => a.start - b.start);
   let clean = '';
@@ -452,6 +489,7 @@ export function parseQuickAddInput(
     return {
       cleanTitle: text.trim(),
       due: null,
+      priority: null,
       tags: [],
       folderId: null,
       folderName: null,
@@ -459,7 +497,7 @@ export function parseQuickAddInput(
     };
   }
 
-  return { cleanTitle: clean, due, tags, folderId, folderName, spans };
+  return { cleanTitle: clean, due, priority, tags, folderId, folderName, spans };
 }
 
 /** 检测光标位置是否处于 #标签 或 @文件夹 补全触发上下文 */

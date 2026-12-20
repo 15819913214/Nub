@@ -14,6 +14,8 @@ import {
   Compass,
   Download,
   ExternalLink,
+  Filter,
+  Flame,
   FolderPlus,
   History,
   Home,
@@ -27,13 +29,19 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { newId, type Folder } from '@nub/core';
+import {
+  BUILTIN_TODAY_FOCUS_ID,
+  matchSmartFilter,
+  newId,
+  type Folder,
+} from '@nub/core';
 import { useNub } from '../store/NubContext';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { FolderIcon } from '../components/FolderIcon';
 import { QuickCaptureSpotlight } from '../components/QuickCaptureSpotlight';
 import { OnboardingTour } from '../components/OnboardingTour';
 import { NextView } from '../views/NextView';
+import { SmartFilterView } from '../views/SmartFilterView';
 import { FolderView } from '../views/FolderView';
 import { CalendarView } from '../views/CalendarView';
 import { DoneRecapView } from '../views/DoneRecapView';
@@ -45,6 +53,7 @@ import { PluginHost } from '../views/PluginHost';
 
 const VIEW_LABELS: Record<string, string> = {
   next: '待办清单',
+  smart: '智能筛选 · 今日焦点',
   folder: '文件夹与关系图',
   calendar: '日历与单日时间轴',
   done: '已完成 · AI 报告',
@@ -62,6 +71,9 @@ export const AppShell: React.FC = () => {
     setActiveView,
     activeFolderId,
     openFolder,
+    activeSmartFilterId,
+    openSmartFilter,
+    smartFilters,
     selectedTaskId,
     setSelectedTaskId,
     activePluginPage,
@@ -90,11 +102,11 @@ export const AppShell: React.FC = () => {
   const [newFolderName, setNewFolderName] = useState('');
   const [dragSide, setDragSide] = useState<'left' | 'right' | null>(null);
 
-  /** 左侧栏清单/文件夹/日历右键菜单：直接创建 Windows 桌面独立 3A 任务便签或桌面日历 */
+  /** 左侧栏清单/文件夹/日历/智能清单右键菜单：直接创建 Windows 桌面独立便签 */
   const [listCtxMenu, setListCtxMenu] = useState<{
     x: number;
     y: number;
-    kind: 'next' | 'folder' | 'calendar';
+    kind: 'next' | 'folder' | 'calendar' | 'smart';
     targetId: string | null;
     title: string;
   } | null>(null);
@@ -103,12 +115,28 @@ export const AppShell: React.FC = () => {
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closeRemember, setCloseRemember] = useState(true);
 
-  // 客户端版本 & 启动自动检测新版本一键更新状态
-  const [clientVersion, setClientVersion] = useState('1.2.1');
-  const [pendingUpdate, setPendingUpdate] = useState<{ latestVersion: string; downloadUrl: string } | null>(null);
+  // 客户端版本 & 启动/定时自动检测新版本一键更新 + 悬浮日志预览状态
+  const [clientVersion, setClientVersion] = useState('1.2.2');
+  const [pendingUpdate, setPendingUpdate] = useState<{
+    latestVersion: string;
+    downloadUrl: string;
+    blockmapUrl?: string;
+    sha512?: string;
+    fileSize?: number;
+    releaseNotes?: string;
+  } | null>(null);
+  const [updatePreviewOpen, setUpdatePreviewOpen] = useState(false);
   const [topbarUpdating, setTopbarUpdating] = useState(false);
   const [topbarUpdatePct, setTopbarUpdatePct] = useState(0);
   const [topbarUpdatePhase, setTopbarUpdatePhase] = useState('');
+  const [topbarUpdateMode, setTopbarUpdateMode] = useState<string>('');
+
+  // 持续强提醒运行时状态追踪（taskId -> { count, nextAt, snoozedUntil }）
+  const reminderTrackRef = useRef<Map<string, { count: number; nextAt: number; snoozedUntil?: number }>>(new Map());
+  const snapshotLatestRef = useRef(snapshot);
+  snapshotLatestRef.current = snapshot;
+  const boardLatestRef = useRef(board);
+  boardLatestRef.current = board;
 
   const shellRef = useRef<HTMLDivElement>(null);
   const lastTaskIdRef = useRef<string | null>(null);
@@ -119,7 +147,7 @@ export const AppShell: React.FC = () => {
   const detailDrawerAnim = useAnimatedPresence(Boolean(selectedTaskId), 195);
   const closeModalAnim = useAnimatedPresence(closeConfirmOpen, 195);
 
-  // 订阅 Electron 主进程首次关闭询问请求 & 自动更新通知/进度
+  // 订阅 Electron 主进程首次关闭询问请求、自动更新通知/进度与强提醒系统 Toast 交互动作
   useEffect(() => {
     const bridge = (
       window as unknown as {
@@ -127,8 +155,27 @@ export const AppShell: React.FC = () => {
           isNative?: boolean;
           getDesktopSettings?: () => Promise<{ appVersion?: string }>;
           onCloseConfirmRequest?: (cb: () => void) => () => void;
-          onUpdateAvailable?: (cb: (info: { latestVersion?: string; downloadUrl?: string; hasUpdate?: boolean }) => void) => () => void;
-          onUpdateProgress?: (cb: (p: { phase: string; percent?: number; message?: string }) => void) => () => void;
+          onUpdateAvailable?: (
+            cb: (info: {
+              latestVersion?: string;
+              downloadUrl?: string;
+              blockmapUrl?: string;
+              sha512?: string;
+              fileSize?: number;
+              releaseNotes?: string;
+              hasUpdate?: boolean;
+            }) => void
+          ) => () => void;
+          onUpdateProgress?: (
+            cb: (p: { phase: string; mode?: string; percent?: number; message?: string }) => void
+          ) => () => void;
+          onReminderAction?: (
+            cb: (payload: {
+              taskId: string;
+              action: 'complete' | 'snooze' | 'open-sticky';
+              snoozeMinutes?: number;
+            }) => void
+          ) => () => void;
         };
       }
     ).nubDesktop;
@@ -144,14 +191,77 @@ export const AppShell: React.FC = () => {
     });
     const unsubAvail = bridge.onUpdateAvailable?.((info) => {
       if (info?.hasUpdate && info.latestVersion && info.downloadUrl) {
-        setPendingUpdate({ latestVersion: info.latestVersion, downloadUrl: info.downloadUrl });
+        setPendingUpdate({
+          latestVersion: info.latestVersion,
+          downloadUrl: info.downloadUrl,
+          blockmapUrl: info.blockmapUrl,
+          sha512: info.sha512,
+          fileSize: info.fileSize,
+          releaseNotes: info.releaseNotes,
+        });
       }
     });
     const unsubProg = bridge.onUpdateProgress?.((p) => {
       if (typeof p.percent === 'number') setTopbarUpdatePct(p.percent);
       setTopbarUpdatePhase(p.phase || '');
+      if (p.mode) setTopbarUpdateMode(p.mode);
       if (p.phase === 'error' || p.phase === 'up-to-date') {
         setTopbarUpdating(false);
+      }
+    });
+
+    // 响应系统 Toast 通知内「完成 / 延后 / 打开便签」三大按钮操作，实时同步至便签与主窗
+    const unsubReminderAct = bridge.onReminderAction?.(async ({ taskId, action, snoozeMinutes }) => {
+      const task = snapshotLatestRef.current.tasks.find((t) => t.id === taskId);
+      if (action === 'complete' && task) {
+        reminderTrackRef.current.delete(taskId);
+        await mutate([{ op: 'task.update', id: taskId, done: true }], {
+          toastMessage: `已完成「${task.title}」`,
+        });
+      } else if (action === 'snooze' && task) {
+        const mins = Math.max(1, snoozeMinutes ?? 10);
+        const targetTime = new Date(Date.now() + mins * 60_000);
+        const pad2 = (n: number) => String(n).padStart(2, '0');
+        const newDate = `${targetTime.getFullYear()}-${pad2(targetTime.getMonth() + 1)}-${pad2(targetTime.getDate())}`;
+        const newClock = `${pad2(targetTime.getHours())}:${pad2(targetTime.getMinutes())}`;
+        reminderTrackRef.current.set(taskId, {
+          count: 0,
+          nextAt: targetTime.getTime(),
+          snoozedUntil: targetTime.getTime(),
+        });
+        await mutate(
+          [
+            {
+              op: 'task.update',
+              id: taskId,
+              due: {
+                date: newDate,
+                time: newClock,
+                from: null,
+                reminders: task.due?.reminders,
+                repeat: task.due?.repeat ?? null,
+              },
+            },
+          ],
+          { toastMessage: `已延后 ${mins} 分钟至 ${newClock}` }
+        );
+      } else if (action === 'open-sticky' && task) {
+        if (task.folder_id) {
+          const folder = boardLatestRef.current.folder(task.folder_id);
+          pinToSticky({
+            kind: 'folder',
+            targetId: task.folder_id,
+            title: folder?.name || '文件夹',
+            openDesktopWindow: true,
+          });
+        } else {
+          pinToSticky({
+            kind: 'next',
+            targetId: null,
+            title: '待办清单',
+            openDesktopWindow: true,
+          });
+        }
       }
     });
 
@@ -159,7 +269,80 @@ export const AppShell: React.FC = () => {
       unsubClose?.();
       unsubAvail?.();
       unsubProg?.();
+      unsubReminderAct?.();
     };
+  }, [mutate, pinToSticky]);
+
+  // 持续强提醒调度引擎（按设置中的持续提醒开关、重复间隔与最大次数自动轮询触发系统交互 Toast）
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        nubDesktop?: {
+          isNative?: boolean;
+          showReminderToast?: (payload: {
+            id: string;
+            taskId: string;
+            title: string;
+            dueLabel?: string;
+            folderId?: string | null;
+            repeatIndex: number;
+            maxRepeats: number;
+            persistent: boolean;
+          }) => void;
+        };
+      }
+    ).nubDesktop;
+    if (!bridge?.showReminderToast) return;
+
+    const tick = () => {
+      const snap = snapshotLatestRef.current;
+      const cfg = snap.prefs.persistent_reminder ?? { enabled: true, interval_minutes: 5, max_repeats: 3 };
+      const now = Date.now();
+      const pad2 = (n: number) => String(n).padStart(2, '0');
+      const dNow = new Date(now);
+      const todayIso = `${dNow.getFullYear()}-${pad2(dNow.getMonth() + 1)}-${pad2(dNow.getDate())}`;
+      const timeIso = `${pad2(dNow.getHours())}:${pad2(dNow.getMinutes())}`;
+
+      for (const t of snap.tasks) {
+        if (t.done_at !== null || t.dropped) {
+          reminderTrackRef.current.delete(t.id);
+          continue;
+        }
+        if (!t.due?.date || !t.due?.time) continue;
+        const isDueReached =
+          t.due.date < todayIso || (t.due.date === todayIso && t.due.time <= timeIso);
+        if (!isDueReached) continue;
+
+        const persistent = Boolean(cfg.enabled && (t.persistent_remind || t.priority === 'high'));
+        const maxRepeats = persistent ? Math.max(1, Math.min(10, cfg.max_repeats || 3)) : 1;
+        const intervalMs = Math.max(1500, (cfg.interval_minutes || 5) * 60_000);
+
+        const rec = reminderTrackRef.current.get(t.id);
+        if (rec?.snoozedUntil && now < rec.snoozedUntil) continue;
+        if (rec && rec.count >= maxRepeats) continue;
+        if (rec && now < rec.nextAt) continue;
+
+        const nextCount = (rec?.count ?? 0) + 1;
+        reminderTrackRef.current.set(t.id, {
+          count: nextCount,
+          nextAt: now + intervalMs,
+        });
+        bridge.showReminderToast?.({
+          id: `${t.id}_${nextCount}_${now}`,
+          taskId: t.id,
+          title: t.title,
+          dueLabel: `${t.due.date === todayIso ? '今天' : t.due.date} ${t.due.time}`,
+          folderId: t.folder_id,
+          repeatIndex: nextCount,
+          maxRepeats,
+          persistent,
+        });
+        break; // 单次轮询只弹一条避免轰炸
+      }
+    };
+
+    const timer = window.setInterval(tick, 15_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const handleTopbarOneClickUpdate = async () => {
@@ -167,7 +350,12 @@ export const AppShell: React.FC = () => {
     const bridge = (
       window as unknown as {
         nubDesktop?: {
-          downloadAndInstallUpdate?: (opts?: { downloadUrl?: string; latestVersion?: string }) => Promise<{
+          downloadAndInstallUpdate?: (opts?: {
+            downloadUrl?: string;
+            blockmapUrl?: string;
+            sha512?: string;
+            latestVersion?: string;
+          }) => Promise<{
             ok: boolean;
             error?: string;
             message?: string;
@@ -176,6 +364,7 @@ export const AppShell: React.FC = () => {
       }
     ).nubDesktop;
     if (!bridge?.downloadAndInstallUpdate) return;
+    setUpdatePreviewOpen(false);
     setTopbarUpdating(true);
     setTopbarUpdatePct(0);
     setTopbarUpdatePhase('downloading');
@@ -507,6 +696,61 @@ export const AppShell: React.FC = () => {
                   )}
                 </div>
 
+                {/* 自定义智能筛选清单与“今日焦点”聚合便签入口 */}
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between px-3 py-1">
+                    <span className="text-[11px] font-semibold tracking-wide" style={{ color: 'var(--on-surface-variant)' }}>
+                      智能清单
+                    </span>
+                  </div>
+                  {smartFilters.map((sf) => {
+                    const sfId = sf.id || BUILTIN_TODAY_FOCUS_ID;
+                    const active = activeView === 'smart' && activeSmartFilterId === sfId;
+                    const cnt = snapshot.tasks.filter(
+                      (t) => t.done_at === null && matchSmartFilter(t, sf, board)
+                    ).length;
+                    return (
+                      <button
+                        key={sfId}
+                        type="button"
+                        data-nav-smart={sfId}
+                        onClick={() => openSmartFilter(sfId)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setListCtxMenu({
+                            x: Math.min(e.clientX, window.innerWidth - 240),
+                            y: Math.min(e.clientY, window.innerHeight - 110),
+                            kind: 'smart',
+                            targetId: sfId,
+                            title: sf.name,
+                          });
+                        }}
+                        title="右键可创建 Windows 桌面智能聚合便签"
+                        className={`nub-nav-item w-full flex items-center justify-between px-3.5 h-9 text-[13px] font-medium cursor-pointer ${
+                          active ? 'is-active' : ''
+                        }`}
+                        style={{
+                          color: active ? 'var(--on-secondary-container)' : 'var(--on-surface)',
+                        }}
+                      >
+                        <span className="inline-flex items-center gap-2 min-w-0">
+                          {sfId === BUILTIN_TODAY_FOCUS_ID ? (
+                            <Flame size={15} className="text-amber-500 shrink-0" />
+                          ) : (
+                            <Filter size={14} style={{ color: 'var(--primary)' }} className="shrink-0" />
+                          )}
+                          <span className="truncate">{sf.name}</span>
+                        </span>
+                        {cnt > 0 && (
+                          <span className="text-[11.5px] font-mono tabular-nums" style={{ color: 'var(--primary)' }}>
+                            {cnt}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
                 {/* 文件夹树（右键直接创建 Windows 桌面独立 3A 便签） */}
                 <div data-tour="sidebar-folders" className="space-y-0.5">
                   <div className="flex items-center justify-between px-3 py-1">
@@ -648,22 +892,67 @@ export const AppShell: React.FC = () => {
 
           <div className="flex items-center gap-1.5">
             {pendingUpdate && (
-              <button
-                type="button"
-                data-topbar-auto-update="true"
-                disabled={topbarUpdating}
-                onClick={() => void handleTopbarOneClickUpdate()}
-                className="nub-btn-prism h-8 px-3 rounded-xl text-xs font-semibold disabled:opacity-75"
+              <div
+                className="relative"
+                onMouseEnter={() => {
+                  if (!topbarUpdating) setUpdatePreviewOpen(true);
+                }}
+                onMouseLeave={() => setUpdatePreviewOpen(false)}
               >
-                <Download size={13} />
-                <span>
-                  {topbarUpdating
-                    ? topbarUpdatePhase === 'installing'
-                      ? '安装重启中…'
-                      : `更新中 ${topbarUpdatePct}%`
-                    : `更新 v${pendingUpdate.latestVersion}`}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  data-topbar-auto-update="true"
+                  disabled={topbarUpdating}
+                  onClick={() => void handleTopbarOneClickUpdate()}
+                  className="nub-btn-prism h-8 px-3 rounded-xl text-xs font-semibold disabled:opacity-75"
+                >
+                  <Download size={13} />
+                  <span>
+                    {topbarUpdating
+                      ? topbarUpdatePhase === 'installing'
+                        ? '安装重启中…'
+                        : topbarUpdateMode === 'differential'
+                          ? `差分更新 ${topbarUpdatePct}%`
+                          : `更新中 ${topbarUpdatePct}%`
+                      : `更新 v${pendingUpdate.latestVersion}`}
+                  </span>
+                </button>
+
+                {/* 点击更新前悬浮预览本版更新日志摘要卡片 */}
+                {updatePreviewOpen && !topbarUpdating && (
+                  <div
+                    data-update-notes-preview="true"
+                    className="absolute right-0 top-9 z-50 w-[300px] p-3.5 rounded-2xl nub-dialog-frame space-y-2 text-xs shadow-2xl"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sm" style={{ color: 'var(--primary)' }}>
+                        发现新版本 v{pendingUpdate.latestVersion}
+                      </span>
+                      {pendingUpdate.blockmapUrl && (
+                        <span
+                          className="text-[10px] font-mono px-1.5 py-0.5 rounded-md"
+                          style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+                        >
+                          支持差分
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="text-[11.5px] leading-relaxed whitespace-pre-line max-h-[160px] overflow-y-auto nub-scroll"
+                      style={{ color: 'var(--on-surface-variant)' }}
+                    >
+                      {pendingUpdate.releaseNotes?.trim() || '包含桌面便签体验优化与稳定性修复，点击即可自动差分更新并重启。'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleTopbarOneClickUpdate()}
+                      className="nub-btn-prism w-full h-8 text-xs font-semibold"
+                    >
+                      一键增量更新并重启
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
             <button
               type="button"
@@ -691,6 +980,7 @@ export const AppShell: React.FC = () => {
         <div className="flex-1 min-h-0 overflow-y-auto nub-scroll pb-20 md:pb-6">
           <div key={`${activeView}-${activeFolderId ?? 'root'}`} className="nub-view-enter h-full">
             {activeView === 'next' && <NextView />}
+            {activeView === 'smart' && <SmartFilterView />}
             {activeView === 'folder' && <FolderView />}
             {activeView === 'calendar' && <CalendarView />}
             {activeView === 'done' && <DoneRecapView />}

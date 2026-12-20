@@ -354,6 +354,9 @@ export function applyMutation(prevSnapshot: NubSnapshot, input: ApplyMutationInp
           dropped: false,
           priority: op.priority ?? null,
           timeline_order: op.timeline_order ?? null,
+          focus_seconds: op.focus_seconds ?? 0,
+          focus_sessions: op.focus_sessions ?? 0,
+          persistent_remind: op.persistent_remind ?? false,
           start: op.start ?? null,
           start_time: op.start_time ?? null,
           start_reminders: op.start_reminders,
@@ -390,6 +393,9 @@ export function applyMutation(prevSnapshot: NubSnapshot, input: ApplyMutationInp
         if (op.description !== undefined) task.description = op.description;
         if (op.priority !== undefined) task.priority = op.priority;
         if (op.timeline_order !== undefined) task.timeline_order = op.timeline_order;
+        if (op.focus_seconds !== undefined) task.focus_seconds = Math.max(0, Math.round(op.focus_seconds));
+        if (op.focus_sessions !== undefined) task.focus_sessions = Math.max(0, Math.round(op.focus_sessions));
+        if (op.persistent_remind !== undefined) task.persistent_remind = Boolean(op.persistent_remind);
         if (op.sort_key !== undefined) task.sort_key = op.sort_key;
         if (op.start !== undefined) {
           task.start = op.start;

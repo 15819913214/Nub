@@ -144,7 +144,10 @@ export const DoneRecapView: React.FC = () => {
         customPrompt,
         items: targets.map((t) => ({
           title: t.title,
-          description: t.description,
+          description:
+            (t.focus_seconds ?? 0) > 0
+              ? `${t.description ? `${t.description}\n` : ''}专注累计：${Math.max(1, Math.round((t.focus_seconds ?? 0) / 60))} 分钟（${t.focus_sessions ?? 1} 轮）`
+              : t.description,
           folder: board.folderPath(t.folder_id),
           doneDate: todayStr(new Date(t.done_at!)),
           tags: t.tags ?? [],

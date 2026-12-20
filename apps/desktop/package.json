@@ -1,6 +1,6 @@
 {
   "name": "@nub/desktop",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "Nub Windows/macOS 原生桌面客户端：无边框透明置顶 3A 任务桌面便签、贴屏边隐藏、多便签拖拽合并与全局 Alt+Space 呼出",
   "author": "Nub Studio",
@@ -25,6 +25,7 @@
     },
     "files": [
       "main.mjs",
+      "updater-diff.mjs",
       "preload.cjs",
       "assets/**/*",
       "package.json"
@@ -57,6 +58,7 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
+      "differentialPackage": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,

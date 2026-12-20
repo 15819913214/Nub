@@ -171,6 +171,11 @@ export interface Task {
   priority?: TaskPriority | null;
   /** 单日时间轴同时间段手动排序权重（越小越靠前） */
   timeline_order?: number | null;
+  /** 番茄专注累计时长（秒）与完成专注轮次 */
+  focus_seconds?: number;
+  focus_sessions?: number;
+  /** 是否对该事项启用持续强提醒 */
+  persistent_remind?: boolean;
   start?: DateStr | null; // 可做日期
   start_time?: TimeStr | null; // 可做时刻
   start_reminders?: Reminder[];
@@ -320,10 +325,29 @@ export interface TagStyle {
 }
 
 export interface SavedFilter {
+  id?: string;
   name: string;
   folders?: string[];
   tags?: string[];
+  /** 重要程度组合过滤（如 ['high']） */
+  priorities?: TaskPriority[];
+  /** 未来 N 天内截止（0=今天, 3=3天内, 7=7天内, null/undefined=不限） */
+  dueWithinDays?: number | null;
+  /** 是否包含已逾期事项（配合 dueWithinDays 使用，默认 true） */
+  includeOverdue?: boolean;
+  /** 是否仅显示当前可做（未被前置阻塞） */
+  onlyReady?: boolean;
+  /** 是否作为“今日焦点”默认聚合预设 */
+  isFocusPreset?: boolean;
   badges?: Record<string, string[]>;
+}
+
+export interface PersistentReminderPref {
+  enabled: boolean;
+  /** 重复提醒间隔（分钟，支持小数用于快速测试） */
+  interval_minutes: number;
+  /** 最大连续重复提醒次数（1..10） */
+  max_repeats: number;
 }
 
 export interface TidyPrompt {
@@ -343,6 +367,7 @@ export interface DefaultRemindersPref {
 export interface Prefs {
   language?: 'zh' | 'en';
   reminders?: DefaultRemindersPref;
+  persistent_reminder?: PersistentReminderPref;
   accent?: string; // AccentPreset | #rrggbb
   theme?: ThemeKind;
   color_scheme?: ColorScheme;
@@ -473,6 +498,9 @@ export type MutationOp =
       done_at?: number | null;
       priority?: TaskPriority | null;
       timeline_order?: number | null;
+      focus_seconds?: number;
+      focus_sessions?: number;
+      persistent_remind?: boolean;
       tags?: string[];
       assignees?: string[];
     }
@@ -484,6 +512,9 @@ export type MutationOp =
       description?: string;
       priority?: TaskPriority | null;
       timeline_order?: number | null;
+      focus_seconds?: number;
+      focus_sessions?: number;
+      persistent_remind?: boolean;
       start?: DateStr | null;
       start_time?: TimeStr | null;
       start_reminders?: Reminder[];
@@ -640,6 +671,11 @@ export function createEmptySnapshot(user?: Partial<User>): NubSnapshot {
     people: [{ id: u.id, username: u.username, display_name: u.display_name }],
     prefs: {
       language: 'zh',
+      persistent_reminder: {
+        enabled: true,
+        interval_minutes: 5,
+        max_repeats: 3,
+      },
       accent: 'emerald',
       theme: 'default',
       color_scheme: 'system',

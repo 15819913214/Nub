@@ -23,6 +23,7 @@ import { QuestHudBody } from '../components/QuestHudBody';
 type DockEdge = 'left' | 'right' | 'top' | 'bottom' | null;
 type HoverMode = 'always-open' | 'hover-expand';
 type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+type StickyMaterial = 'solid' | 'acrylic' | 'mica';
 
 interface DesktopBridge {
   isNative?: boolean;
@@ -39,6 +40,7 @@ interface DesktopBridge {
   dockStickyWindow?: (noteId: string, edge: DockEdge) => void;
   setStickyOpacity?: (noteId: string, opacity: number) => void;
   setStickyClickThrough?: (noteId: string, locked: boolean) => void;
+  setStickyMaterial?: (material: StickyMaterial) => Promise<{ ok: boolean; stickyMaterial?: StickyMaterial; nativeMaterialSupported?: boolean }>;
   closeStickyWindow?: (noteId: string) => void;
   onStickyState?: (
     cb: (payload: {
@@ -49,6 +51,8 @@ interface DesktopBridge {
       mergeHover?: boolean;
       opacity?: number;
       clickThrough?: boolean;
+      material?: StickyMaterial;
+      nativeMaterialSupported?: boolean;
     }) => void
   ) => () => void;
 }
@@ -86,6 +90,8 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
   const [mergeHover, setMergeHover] = useState<boolean>(false);
   const [opacity, setOpacity] = useState<number>(note?.opacity ?? 0.96);
   const [clickThrough, setClickThrough] = useState<boolean>(false);
+  const [material, setMaterial] = useState<StickyMaterial>('solid');
+  const [nativeMaterialSupported, setNativeMaterialSupported] = useState<boolean>(false);
   const [toolsOpen, setToolsOpen] = useState<boolean>(false);
 
   // 双击修改标题栏内联编辑状态
@@ -146,6 +152,8 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
       }
       if (st.opacity !== undefined) setOpacity(st.opacity);
       if (st.clickThrough !== undefined) setClickThrough(st.clickThrough);
+      if (st.material !== undefined) setMaterial(st.material);
+      if (st.nativeMaterialSupported !== undefined) setNativeMaterialSupported(st.nativeMaterialSupported);
       if (st.mergeHover !== undefined) {
         if (st.mergeHover && !prevMergeHoverRef.current) playMagneticSnapTone();
         prevMergeHoverRef.current = st.mergeHover;
@@ -415,13 +423,25 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
         </>
       )}
 
-      {/* 主便签无边框纯洁卡片：彻底去除外圈灰色阴影与常规外边框，透明度由 CSS opacity 控制，根治 Windows 头部白框与四周灰边 */}
+      {/* 主便签无边框纯洁卡片：支持纯色棱镜 / Win11 原生亚克力 / Win11 云母材质（非 Win11 自动降级 CSS 磨砂） */}
       <div
         data-sticky-card="true"
+        data-sticky-active-material={material}
         className="h-full w-full flex flex-col overflow-hidden text-slate-100 select-none rounded-[14px] relative"
         style={{
           opacity,
-          background: 'linear-gradient(168deg, #121a20, #0a0f14)',
+          background:
+            material === 'acrylic'
+              ? nativeMaterialSupported
+                ? 'rgba(14, 21, 27, 0.56)'
+                : 'rgba(14, 21, 27, 0.78)'
+              : material === 'mica'
+                ? nativeMaterialSupported
+                  ? 'rgba(16, 23, 29, 0.64)'
+                  : 'rgba(16, 23, 29, 0.84)'
+                : 'linear-gradient(168deg, #121a20, #0a0f14)',
+          backdropFilter: material !== 'solid' && !nativeMaterialSupported ? 'blur(22px) saturate(1.4)' : undefined,
+          WebkitBackdropFilter: material !== 'solid' && !nativeMaterialSupported ? 'blur(22px) saturate(1.4)' : undefined,
           border: 'none',
           boxShadow: mergeHover
             ? 'inset 0 0 0 2px #f5c451'
@@ -627,6 +647,35 @@ const WidgetWindowInner: React.FC<{ noteId: string }> = ({ noteId }) => {
               <span className="font-mono tabular-nums w-8 text-right text-amber-300">
                 {Math.round(opacity * 100)}%
               </span>
+            </div>
+
+            {/* Win11 原生云母 / 亚克力毛玻璃材质切换（非 Win11 自动平滑降级） */}
+            <div className="pt-2 border-t border-white/10 grid grid-cols-3 gap-1">
+              {(
+                [
+                  ['solid', '纯黑'],
+                  ['acrylic', '亚克力'],
+                  ['mica', '云母'],
+                ] as const
+              ).map(([mId, mLabel]) => (
+                <button
+                  key={mId}
+                  type="button"
+                  data-sticky-material={mId}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMaterial(mId);
+                    void bridge?.setStickyMaterial?.(mId);
+                  }}
+                  className="py-1 rounded-md text-[10px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    background: material === mId ? 'rgba(245, 196, 81, 0.24)' : 'rgba(255,255,255,0.06)',
+                    color: material === mId ? '#f8d57e' : '#94a3b8',
+                  }}
+                >
+                  {mLabel}
+                </button>
+              ))}
             </div>
           </div>
         )}

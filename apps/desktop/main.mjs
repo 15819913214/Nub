@@ -14,6 +14,7 @@ import {
   app,
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   globalShortcut,
   ipcMain,
@@ -23,24 +24,33 @@ import {
 } from 'electron';
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { downloadInstallerSmart } from './updater-diff.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDevOverride = Boolean(process.env.NUB_APP_URL);
 const GITHUB_REPO = '15819913214/Nub';
 const PAGES_MANIFEST_URL = 'https://15819913214.github.io/Nub/latest.json';
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 每 6 小时后台静默检测一次更新
 
 let localBaseUrl = process.env.NUB_APP_URL || '';
 let staticServer = null;
 let mainWin = null;
 let captureWin = null;
+let reminderToastWin = null;
+let pendingReminderToastPayload = null;
 let tray = null;
 let isQuitting = false;
 let saveStateTimer = null;
 let hoverPollTimer = null;
+let updateCheckTimer = null;
+let lastUpdateCheckAt = 0;
+
+/** 屏幕四边「多便签胶囊聚合停靠条」窗口映射（同侧 >=2 张停靠便签时自动启用） */
+const dockBarWindows = new Map(); // edge -> { win, ready, pendingPayload }
 
 /**
  * 已打开的 Windows 独立桌面便签窗口映射
@@ -66,8 +76,30 @@ const stickyEntries = new Map();
 let desktopState = {
   restoreStickies: true,
   closeBehavior: 'ask', // 'ask' | 'tray' | 'quit'
+  stickyMaterial: 'solid', // 'solid' | 'acrylic' | 'mica'
   stickies: [],
 };
+
+function isWin11MaterialSupported() {
+  if (process.platform !== 'win32') return false;
+  const parts = String(os.release() || '').split('.');
+  const build = parseInt(parts[2] || '0', 10);
+  return build >= 22000;
+}
+
+function applyStickyMaterialToWindow(win, material) {
+  if (!win || win.isDestroyed()) return { applied: material, nativeSupported: isWin11MaterialSupported() };
+  const supported = isWin11MaterialSupported() && typeof win.setBackgroundMaterial === 'function';
+  if (supported) {
+    try {
+      const target = material === 'acrylic' ? 'acrylic' : material === 'mica' ? 'mica' : 'none';
+      win.setBackgroundMaterial(target);
+    } catch {
+      // 非支持版本安全降级
+    }
+  }
+  return { applied: material, nativeSupported: supported };
+}
 
 function getStateFilePath() {
   return path.join(app.getPath('userData'), 'nub-desktop-state.json');
@@ -79,14 +111,16 @@ function loadDesktopState() {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
       const cb = parsed.closeBehavior;
+      const mat = parsed.stickyMaterial;
       desktopState = {
         restoreStickies: parsed.restoreStickies !== false,
         closeBehavior: cb === 'tray' || cb === 'quit' || cb === 'ask' ? cb : 'ask',
+        stickyMaterial: mat === 'acrylic' || mat === 'mica' || mat === 'solid' ? mat : 'solid',
         stickies: Array.isArray(parsed.stickies) ? parsed.stickies : [],
       };
     }
   } catch {
-    desktopState = { restoreStickies: true, closeBehavior: 'ask', stickies: [] };
+    desktopState = { restoreStickies: true, closeBehavior: 'ask', stickyMaterial: 'solid', stickies: [] };
   }
 }
 
@@ -337,19 +371,22 @@ function createMainWindow() {
   const targetUrl = isDevOverride ? process.env.NUB_APP_URL : `${localBaseUrl}/app`;
   mainWin.loadURL(targetUrl);
 
-  // 客户端启动后后台静默检测一次更新，发现新版立即推送到主界面顶栏提示一键更新
-  mainWin.webContents.once('did-finish-load', () => {
-    setTimeout(async () => {
-      if (!mainWin || mainWin.isDestroyed()) return;
-      try {
-        const info = await checkLatestReleaseInfo();
-        if (info.hasUpdate && info.downloadUrl && mainWin && !mainWin.isDestroyed()) {
-          mainWin.webContents.send('nub:update-available', info);
-        }
-      } catch {
-        // 静默忽略后台检测网络波动
+  // 客户端启动后后台静默检测一次更新 + 每 6 小时定时后台静默查新，发现新版立即推送顶栏一键更新（附更新摘要与差分清单）
+  const runSilentUpdateCheck = async () => {
+    if (!mainWin || mainWin.isDestroyed()) return;
+    try {
+      const info = await checkLatestReleaseInfo();
+      if (info.hasUpdate && info.downloadUrl && mainWin && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('nub:update-available', info);
       }
-    }, 2400);
+    } catch {
+      // 静默忽略后台检测网络波动
+    }
+  };
+  mainWin.webContents.once('did-finish-load', () => {
+    setTimeout(() => void runSilentUpdateCheck(), 2200);
+    if (updateCheckTimer) clearInterval(updateCheckTimer);
+    updateCheckTimer = setInterval(() => void runSilentUpdateCheck(), UPDATE_CHECK_INTERVAL_MS);
   });
 
   mainWin.on('close', (ev) => {
@@ -416,28 +453,39 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
   }
 }
 
-/** 三路高可用最新版本探测（支持本地测试源 -> GitHub Pages 清单 -> GitHub API -> Releases 重定向） */
+/** 三路高可用最新版本探测（含 blockmapUrl、sha512、文件大小与更新日志摘要） */
 async function checkLatestReleaseInfo() {
   const currentVersion = app.getVersion();
   const customManifestUrl = process.env.NUB_UPDATE_MANIFEST_URL || '';
   const errors = [];
+  lastUpdateCheckAt = Date.now();
 
-  // 0) 环境变量自定义清单（用于本地全流程更新实测或企业内网私有源）
+  const attachCommon = (obj) => ({
+    ...obj,
+    checkedAt: lastUpdateCheckAt,
+    nextCheckHours: 6,
+  });
+
+  // 0) 环境变量自定义清单（用于本地全流程差分更新实测或内网私有源）
   if (customManifestUrl) {
     try {
       const res = await fetchWithTimeout(customManifestUrl, { cache: 'no-store' }, 8000);
       if (res.ok) {
         const data = await res.json();
         const latestVersion = String(data.version || data.tag || '').replace(/^v/i, '') || currentVersion;
-        return {
+        const downloadUrl = String(data.downloadUrl || '');
+        return attachCommon({
           currentVersion,
           latestVersion,
           hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
-          downloadUrl: String(data.downloadUrl || ''),
+          downloadUrl,
+          blockmapUrl: String(data.blockmapUrl || (downloadUrl ? `${downloadUrl}.blockmap` : '')),
+          sha512: String(data.sha512 || ''),
+          fileSize: Number(data.size || 0),
           releaseUrl: String(data.releaseUrl || `https://github.com/${GITHUB_REPO}/releases`),
           releaseNotes: String(data.notes || ''),
           source: 'custom',
-        };
+        });
       }
       errors.push(`manifest HTTP ${res.status}`);
     } catch (err) {
@@ -456,15 +504,19 @@ async function checkLatestReleaseInfo() {
       const data = await res.json();
       const latestVersion = String(data.version || data.tag || '').replace(/^v/i, '');
       if (latestVersion && data.downloadUrl) {
-        return {
+        const dlUrl = String(data.downloadUrl);
+        return attachCommon({
           currentVersion,
           latestVersion,
           hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
-          downloadUrl: String(data.downloadUrl),
+          downloadUrl: dlUrl,
+          blockmapUrl: String(data.blockmapUrl || `${dlUrl}.blockmap`),
+          sha512: String(data.sha512 || ''),
+          fileSize: Number(data.size || 0),
           releaseUrl: String(data.releaseUrl || `https://github.com/${GITHUB_REPO}/releases/tag/v${latestVersion}`),
           releaseNotes: String(data.notes || ''),
           source: 'pages',
-        };
+        });
       }
     }
   } catch (err) {
@@ -481,18 +533,24 @@ async function checkLatestReleaseInfo() {
     if (res.ok) {
       const data = await res.json();
       const tag = String(data.tag_name || '').replace(/^v/i, '') || currentVersion;
-      const exeAsset = Array.isArray(data.assets)
-        ? data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'))
-        : null;
-      return {
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const exeAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
+      const bmAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe.blockmap'));
+      const dlUrl =
+        exeAsset?.browser_download_url ||
+        `https://github.com/${GITHUB_REPO}/releases/download/v${tag}/Nub-Setup-${tag}.exe`;
+      return attachCommon({
         currentVersion,
         latestVersion: tag,
         hasUpdate: compareSemver(tag, currentVersion) > 0,
-        downloadUrl: exeAsset?.browser_download_url || `https://github.com/${GITHUB_REPO}/releases/download/v${tag}/Nub-Setup-${tag}.exe`,
+        downloadUrl: dlUrl,
+        blockmapUrl: bmAsset?.browser_download_url || `${dlUrl}.blockmap`,
+        sha512: '',
+        fileSize: Number(exeAsset?.size || 0),
         releaseUrl: data.html_url || `https://github.com/${GITHUB_REPO}/releases`,
         releaseNotes: typeof data.body === 'string' ? data.body : '',
         source: 'github-api',
-      };
+      });
     }
     errors.push(`api HTTP ${res.status}`);
   } catch (err) {
@@ -510,28 +568,32 @@ async function checkLatestReleaseInfo() {
     const m = finalUrl.match(/\/releases\/tag\/v?([0-9]+\.[0-9]+\.[0-9]+)/i);
     if (m && m[1]) {
       const tag = m[1];
-      return {
+      const dlUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${tag}/Nub-Setup-${tag}.exe`;
+      return attachCommon({
         currentVersion,
         latestVersion: tag,
         hasUpdate: compareSemver(tag, currentVersion) > 0,
-        downloadUrl: `https://github.com/${GITHUB_REPO}/releases/download/v${tag}/Nub-Setup-${tag}.exe`,
+        downloadUrl: dlUrl,
+        blockmapUrl: `${dlUrl}.blockmap`,
+        sha512: '',
+        fileSize: 0,
         releaseUrl: finalUrl,
         releaseNotes: '',
         source: 'github-redirect',
-      };
+      });
     }
     errors.push(`redirect HTTP ${res.status}`);
   } catch (err) {
     errors.push(`redirect: ${err?.message || err}`);
   }
 
-  return {
+  return attachCommon({
     currentVersion,
     latestVersion: currentVersion,
     hasUpdate: false,
     releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
     error: `检查更新失败，请确认网络或代理连接（${errors.slice(-1)[0] || '网络超时'}）`,
-  };
+  });
 }
 
 function computeOverlapRatio(a, b) {
@@ -554,12 +616,286 @@ function sendStickyState(entry, extra = {}) {
     collapsed: entry.collapsed,
     opacity: entry.opacity,
     clickThrough: entry.clickThrough,
+    material: desktopState.stickyMaterial,
+    nativeMaterialSupported: isWin11MaterialSupported(),
     ...extra,
   });
 }
 
+/** 协调四条屏幕边缘的「多便签胶囊聚合停靠条」（同侧 >= 2 张停靠便签自动聚合为胶囊停靠条；降回 1 张自动还原单耳） */
+function reconcileDockBars() {
+  const edges = ['left', 'right', 'top', 'bottom'];
+  const wa = screen.getPrimaryDisplay().workArea;
+
+  for (const edge of edges) {
+    const docked = [...stickyEntries.values()].filter(
+      (e) => !e.win.isDestroyed() && e.dockedEdge === edge
+    );
+
+    if (docked.length >= 2) {
+      const isHoriz = edge === 'top' || edge === 'bottom';
+      const items = docked.map((e) => ({
+        noteId: e.noteId,
+        title: e.title || '便签',
+        active: !e.collapsed,
+      }));
+
+      // 计算聚合停靠条总尺寸（逐项累加每张便签标题完整所需长度，保证 100% 完整展示不截半）
+      let barBounds;
+      if (isHoriz) {
+        const totalW = Math.min(
+          wa.width - 24,
+          Math.max(200, items.reduce((sum, it) => sum + Math.ceil(calcTitleVisualUnits(it.title) * 14 + 34), 48))
+        );
+        const bx = Math.round(wa.x + (wa.width - totalW) / 2);
+        const by = edge === 'top' ? wa.y : wa.y + wa.height - STRIP_HEIGHT_HORIZONTAL;
+        barBounds = { x: bx, y: by, width: totalW, height: STRIP_HEIGHT_HORIZONTAL };
+      } else {
+        const totalH = Math.min(
+          wa.height - 24,
+          Math.max(180, items.reduce((sum, it) => sum + Math.ceil(calcTitleVisualUnits(it.title) * 17 + 34), 48))
+        );
+        const by = Math.round(wa.y + (wa.height - totalH) / 2);
+        const bx = edge === 'left' ? wa.x : wa.x + wa.width - STRIP_WIDTH_VERTICAL;
+        barBounds = { x: bx, y: by, width: STRIP_WIDTH_VERTICAL, height: totalH };
+      }
+
+      let barRec = dockBarWindows.get(edge);
+      if (!barRec || barRec.win.isDestroyed()) {
+        const barWin = new BrowserWindow({
+          ...barBounds,
+          minWidth: 26,
+          minHeight: 26,
+          frame: false,
+          transparent: true,
+          thickFrame: false,
+          roundedCorners: false,
+          alwaysOnTop: true,
+          skipTaskbar: true,
+          resizable: false,
+          hasShadow: false,
+          backgroundColor: '#00000000',
+          webPreferences: {
+            preload: path.join(__dirname, 'preload.cjs'),
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        });
+        barWin.setAlwaysOnTop(true, 'floating');
+        barRec = { win: barWin, ready: false, pendingPayload: { edge, items } };
+        dockBarWindows.set(edge, barRec);
+        barWin.loadURL(`${getAppOrigin()}/widget/dock-bar/${edge}`);
+        barWin.webContents.once('did-finish-load', () => {
+          if (barWin.isDestroyed()) return;
+          barRec.ready = true;
+          if (barRec.pendingPayload) {
+            barWin.webContents.send('nub:dock-bar-items', barRec.pendingPayload);
+          }
+        });
+        barWin.on('closed', () => {
+          if (dockBarWindows.get(edge)?.win === barWin) dockBarWindows.delete(edge);
+        });
+      } else {
+        const cur = barRec.win.getBounds();
+        if (
+          cur.x !== barBounds.x ||
+          cur.y !== barBounds.y ||
+          cur.width !== barBounds.width ||
+          cur.height !== barBounds.height
+        ) {
+          barRec.win.setBounds(barBounds, false);
+        }
+        barRec.pendingPayload = { edge, items };
+        if (!barRec.win.isVisible()) barRec.win.showInactive();
+        if (barRec.ready) {
+          barRec.win.webContents.send('nub:dock-bar-items', barRec.pendingPayload);
+        }
+      }
+
+      // 在胶囊聚合模式下：收起态的便签隐藏自身小耳由胶囊条统一承载，展开态便签显示在胶囊条内侧
+      for (const e of docked) {
+        if (e.collapsed) {
+          if (e.win.isVisible()) e.win.hide();
+        } else {
+          if (!e.win.isVisible()) e.win.showInactive();
+        }
+      }
+    } else {
+      const barRec = dockBarWindows.get(edge);
+      if (barRec) {
+        dockBarWindows.delete(edge);
+        if (!barRec.win.isDestroyed()) barRec.win.close();
+      }
+      // 还原单张停靠便签可见性（恢复原有完整单耳显示能力）
+      for (const e of docked) {
+        if (!e.win.isVisible()) e.win.showInactive();
+      }
+    }
+  }
+}
+
+/** 悬停/点击胶囊聚合停靠条某项时：收起同侧其他便签并平滑展开目标便签 */
+function peekDockedSticky(noteId) {
+  const target = stickyEntries.get(noteId);
+  if (!target || target.win.isDestroyed()) return;
+  const edge = target.dockedEdge;
+  if (edge) {
+    for (const other of stickyEntries.values()) {
+      if (other.noteId !== noteId && other.dockedEdge === edge && !other.collapsed && !other.win.isDestroyed()) {
+        syncStickyGeometry(other, true, { skipReconcile: true });
+      }
+    }
+  }
+  target.leaveSince = null;
+  if (target.collapsed) {
+    syncStickyGeometry(target, false, { skipReconcile: true });
+  }
+  if (!target.win.isVisible()) target.win.showInactive();
+  target.win.moveTop();
+  reconcileDockBars();
+  ensureHoverPoller();
+}
+
+/** 全局快捷布局 1：一键将所有桌面便签贴边隐藏并聚合成胶囊停靠条 */
+function dockAllStickiesToEdge(edge = 'right') {
+  const validEdge = ['left', 'right', 'top', 'bottom'].includes(edge) ? edge : 'right';
+  let count = 0;
+  for (const entry of stickyEntries.values()) {
+    if (entry.win.isDestroyed()) continue;
+    entry.dockedEdge = validEdge;
+    syncStickyGeometry(entry, true, { skipReconcile: true });
+    count += 1;
+  }
+  reconcileDockBars();
+  if (count > 0) ensureHoverPoller();
+  schedulePersistDesktopState();
+  return { ok: true, count, edge: validEdge };
+}
+
+/** 全局快捷布局 2：一键恢复展开所有桌面便签 */
+function restoreAllStickiesExpanded() {
+  let count = 0;
+  for (const entry of stickyEntries.values()) {
+    if (entry.win.isDestroyed()) continue;
+    entry.dockedEdge = null;
+    entry.collapsed = false;
+    entry.leaveSince = null;
+    if (!entry.win.isVisible()) entry.win.showInactive();
+    syncStickyGeometry(entry, false, { skipReconcile: true });
+    count += 1;
+  }
+  reconcileDockBars();
+  schedulePersistDesktopState();
+  return { ok: true, count };
+}
+
+/** 全局快捷布局 3：一键将所有桌面便签按 8px 间距整齐网格对齐到屏幕右侧 */
+function alignAllStickiesRightGrid() {
+  const list = [...stickyEntries.values()].filter((e) => !e.win.isDestroyed());
+  if (list.length === 0) return { ok: true, count: 0 };
+  const wa = screen.getPrimaryDisplay().workArea;
+  const pad = 12;
+  const gap = STICKY_SNAP_GAP;
+  let colX = wa.x + wa.width - pad;
+  let curY = wa.y + pad;
+  let colMaxW = 0;
+
+  for (const entry of list) {
+    entry.dockedEdge = null;
+    entry.collapsed = false;
+    entry.leaveSince = null;
+    const w = entry.expandedSize.width;
+    const h = entry.expandedSize.height;
+    if (curY + h > wa.y + wa.height - pad && colMaxW > 0) {
+      colX -= colMaxW + gap;
+      curY = wa.y + pad;
+      colMaxW = 0;
+    }
+    const nx = Math.max(wa.x + pad, colX - w);
+    const ny = Math.max(wa.y + pad, curY);
+    entry.anchorPos = { x: nx, y: ny };
+    if (!entry.win.isVisible()) entry.win.showInactive();
+    entry.win.setBounds({ x: nx, y: ny, width: w, height: h }, false);
+    sendStickyState(entry);
+    colMaxW = Math.max(colMaxW, w);
+    curY += h + gap;
+  }
+  reconcileDockBars();
+  schedulePersistDesktopState();
+  return { ok: true, count: list.length };
+}
+
+/** 创建/弹出右下角交互式强提醒系统 Toast 窗（支持 完成/延后10分/打开便签 直接点击操作） */
+function showReminderToastWindow(payload) {
+  pendingReminderToastPayload = payload;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const w = 352;
+  const h = 148;
+  const x = Math.round(wa.x + wa.width - w - 16);
+  const y = Math.round(wa.y + wa.height - h - 16);
+
+  // 同时发出轻提示音的系统通知（若系统允许）
+  try {
+    if (Notification.isSupported() && payload?.title) {
+      const n = new Notification({
+        title: payload.persistent ? 'Nub 持续强提醒' : 'Nub 到期提醒',
+        body: payload.title,
+        silent: false,
+      });
+      n.on('click', () => {
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.show();
+          mainWin.focus();
+        }
+      });
+      n.show();
+    }
+  } catch {
+    // 忽略系统通知权限限制
+  }
+
+  if (!reminderToastWin || reminderToastWin.isDestroyed()) {
+    reminderToastWin = new BrowserWindow({
+      width: w,
+      height: h,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      thickFrame: false,
+      roundedCorners: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      hasShadow: false,
+      show: false,
+      backgroundColor: '#00000000',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    reminderToastWin.setAlwaysOnTop(true, 'screen-saver');
+    reminderToastWin.loadURL(`${getAppOrigin()}/widget/reminder`);
+    reminderToastWin.webContents.once('did-finish-load', () => {
+      if (!reminderToastWin || reminderToastWin.isDestroyed()) return;
+      reminderToastWin.webContents.send('nub:reminder-toast-show', payload);
+      reminderToastWin.showInactive();
+    });
+    reminderToastWin.on('closed', () => {
+      reminderToastWin = null;
+    });
+  } else {
+    reminderToastWin.setBounds({ x, y, width: w, height: h }, false);
+    reminderToastWin.webContents.send('nub:reminder-toast-show', payload);
+    reminderToastWin.showInactive();
+    reminderToastWin.moveTop();
+  }
+}
+
 /** 计算并应用便签精确矩形（始终 animate=false 避免 Windows 透明窗闪屏撕裂） */
-function syncStickyGeometry(entry, collapsed) {
+function syncStickyGeometry(entry, collapsed, opts = {}) {
   if (!entry || entry.win.isDestroyed()) return;
   const wa = screen.getDisplayMatching(entry.win.getBounds()).workArea;
   const w = entry.expandedSize.width;
@@ -569,7 +905,14 @@ function syncStickyGeometry(entry, collapsed) {
 
   let target = null;
   if (entry.dockedEdge) {
-    // 贴四边吸附模式（依据便签标题长度动态计算停靠耳尺寸，100% 完整展示标题不截半）
+    // 若同侧有 >=2 张停靠便签启用了聚合胶囊条，展开态贴靠在胶囊条内侧不互相遮挡
+    const sameEdgeCount = [...stickyEntries.values()].filter(
+      (e) => !e.win.isDestroyed() && e.dockedEdge === entry.dockedEdge
+    ).length;
+    const barGap = sameEdgeCount >= 2 ? 6 : 0;
+    const edgeOffsetH = sameEdgeCount >= 2 ? STRIP_WIDTH_VERTICAL + barGap : 4;
+    const edgeOffsetV = sameEdgeCount >= 2 ? STRIP_HEIGHT_HORIZONTAL + barGap : 4;
+
     const titleUnits = calcTitleVisualUnits(entry.title);
     if (entry.collapsed) {
       if (entry.dockedEdge === 'right') {
@@ -590,23 +933,21 @@ function syncStickyGeometry(entry, collapsed) {
         target = { x: sx, y: wa.y + wa.height - STRIP_HEIGHT_HORIZONTAL, width: sw, height: STRIP_HEIGHT_HORIZONTAL };
       }
     } else {
-      // 吸附展开态（紧贴对应边缘完整展示）
       if (entry.dockedEdge === 'right') {
         const sy = Math.max(wa.y + 6, Math.min(wa.y + wa.height - h - 6, entry.anchorPos.y));
-        target = { x: wa.x + wa.width - w - 4, y: sy, width: w, height: h };
+        target = { x: wa.x + wa.width - w - edgeOffsetH, y: sy, width: w, height: h };
       } else if (entry.dockedEdge === 'left') {
         const sy = Math.max(wa.y + 6, Math.min(wa.y + wa.height - h - 6, entry.anchorPos.y));
-        target = { x: wa.x + 4, y: sy, width: w, height: h };
+        target = { x: wa.x + edgeOffsetH, y: sy, width: w, height: h };
       } else if (entry.dockedEdge === 'top') {
         const sx = Math.max(wa.x + 6, Math.min(wa.x + wa.width - w - 6, entry.anchorPos.x));
-        target = { x: sx, y: wa.y + 4, width: w, height: h };
+        target = { x: sx, y: wa.y + edgeOffsetV, width: w, height: h };
       } else if (entry.dockedEdge === 'bottom') {
         const sx = Math.max(wa.x + 6, Math.min(wa.x + wa.width - w - 6, entry.anchorPos.x));
-        target = { x: sx, y: wa.y + wa.height - h - 4, width: w, height: h };
+        target = { x: sx, y: wa.y + wa.height - h - edgeOffsetV, width: w, height: h };
       }
     }
   } else {
-    // 非贴边自由悬浮模式：根据 hoverMode 决定「常开」还是「仅留标题条、鼠标经过自动展开」
     const sx = Math.max(wa.x + 6, Math.min(wa.x + wa.width - w - 6, entry.anchorPos.x));
     const sy = Math.max(wa.y + 6, Math.min(wa.y + wa.height - (entry.collapsed ? TITLE_COLLAPSED_HEIGHT : h) - 6, entry.anchorPos.y));
     target = {
@@ -626,6 +967,9 @@ function syncStickyGeometry(entry, collapsed) {
     }
   }
   sendStickyState(entry);
+  if (!opts.skipReconcile) {
+    reconcileDockBars();
+  }
 }
 
 /** 主进程统一鼠标悬停轮询（带 220ms 离场防抖 + 14px 安全缓冲区，从数学上根治闪屏抽搐） */
@@ -658,22 +1002,34 @@ function ensureHoverPoller() {
       anyNeedsWatch = true;
 
       const b = entry.win.getBounds();
-      const pad = entry.collapsed ? 4 : 16; // 展开态加大缓冲区防止边缘抖动
-      const inside =
+      const pad = entry.collapsed ? 4 : 18;
+      let inside =
+        entry.win.isVisible() &&
         pt.x >= b.x - pad &&
         pt.x <= b.x + b.width + pad &&
         pt.y >= b.y - pad &&
         pt.y <= b.y + b.height + pad;
 
+      // 若该边缘启用了多便签聚合胶囊停靠条，鼠标在胶囊条上时保持当前展开便签不收缩
+      if (!inside && entry.dockedEdge && !entry.collapsed) {
+        const barRec = dockBarWindows.get(entry.dockedEdge);
+        if (barRec && !barRec.win.isDestroyed()) {
+          const bb = barRec.win.getBounds();
+          if (pt.x >= bb.x - 10 && pt.x <= bb.x + bb.width + 10 && pt.y >= bb.y - 10 && pt.y <= bb.y + bb.height + 10) {
+            inside = true;
+          }
+        }
+      }
+
       if (inside) {
         entry.leaveSince = null;
-        if (entry.collapsed) {
+        if (entry.collapsed && entry.win.isVisible()) {
           syncStickyGeometry(entry, false);
         }
       } else if (!entry.collapsed) {
         if (entry.leaveSince === null) {
           entry.leaveSince = now;
-        } else if (now - entry.leaveSince >= 260) {
+        } else if (now - entry.leaveSince >= 280) {
           entry.leaveSince = null;
           syncStickyGeometry(entry, true);
         }
@@ -752,6 +1108,7 @@ function createStickyDesktopWindow(url, opts = {}) {
   });
 
   win.setAlwaysOnTop(true, 'floating');
+  applyStickyMaterialToWindow(win, desktopState.stickyMaterial);
   // 注意：绝不对透明窗口调用 win.setOpacity()，避免 Windows 11 DWM Layered Window 引发头部后层白色圆角残影与灰边；
   // 透明度统一由渲染层卡片 CSS opacity 精确渲染并持久化。
   win.loadURL(url);
@@ -797,6 +1154,7 @@ function createStickyDesktopWindow(url, opts = {}) {
       if (t && !t.win.isDestroyed()) sendStickyState(t, { mergeHover: false });
     }
     stickyEntries.delete(noteId);
+    reconcileDockBars();
     if (!isQuitting) schedulePersistDesktopState();
   });
 
@@ -819,6 +1177,7 @@ function handleStickyDragStart(noteId) {
     entry.anchorPos = { x: nx, y: ny };
     entry.win.setBounds({ x: nx, y: ny, width: entry.expandedSize.width, height: entry.expandedSize.height }, false);
     sendStickyState(entry);
+    reconcileDockBars();
     entry.dragOffset = { dx: cursor.x - nx, dy: cursor.y - ny };
   } else {
     entry.dragOffset = { dx: cursor.x - cur.x, dy: cursor.y - cur.y };
@@ -1100,16 +1459,18 @@ function setupTray() {
         label: '独立极速记录 (Alt + Space)',
         click: () => toggleCaptureWindow(),
       },
+      { type: 'separator' },
       {
-        label: '显示所有桌面便签',
-        click: () => {
-          for (const entry of stickyEntries.values()) {
-            if (!entry.win.isDestroyed()) {
-              if (entry.collapsed) syncStickyGeometry(entry, false);
-              entry.win.show();
-            }
-          }
-        },
+        label: '一键全部贴边隐藏 (Ctrl+Alt+H)',
+        click: () => dockAllStickiesToEdge('right'),
+      },
+      {
+        label: '一键恢复展开全部便签 (Ctrl+Alt+S)',
+        click: () => restoreAllStickiesExpanded(),
+      },
+      {
+        label: '一键右侧网格对齐便签 (Ctrl+Alt+G)',
+        click: () => alignAllStickiesRightGrid(),
       },
       {
         label: '解除所有便签穿透锁定 (Alt+Shift+L)',
@@ -1174,6 +1535,17 @@ if (!gotLock) {
       unlockAllClickThroughStickies();
     });
 
+    // 全局桌面便签快捷布局热键：全部贴边隐藏 / 恢复展开 / 右侧网格对齐
+    globalShortcut.register('CommandOrControl+Alt+H', () => {
+      dockAllStickiesToEdge('right');
+    });
+    globalShortcut.register('CommandOrControl+Alt+S', () => {
+      restoreAllStickiesExpanded();
+    });
+    globalShortcut.register('CommandOrControl+Alt+G', () => {
+      alignAllStickiesRightGrid();
+    });
+
     // ===== 独立搜索窗 IPC =====
     ipcMain.on('nub:toggle-capture', () => toggleCaptureWindow());
     ipcMain.on('nub:hide-capture', () => {
@@ -1236,6 +1608,56 @@ if (!gotLock) {
       entry.title = clean;
       if (entry.dockedEdge && entry.collapsed) {
         syncStickyGeometry(entry, true);
+      } else if (entry.dockedEdge) {
+        reconcileDockBars();
+      }
+    });
+
+    // ===== 多便签胶囊聚合停靠条 + 桌面全局快捷布局 + Win11 材质 IPC =====
+    ipcMain.on('nub:peek-docked-sticky', (_ev, { noteId }) => {
+      peekDockedSticky(noteId);
+    });
+    ipcMain.handle('nub:get-dock-bar-items', (_ev, edge) => {
+      const rec = dockBarWindows.get(edge || 'right');
+      return rec?.pendingPayload?.items ?? [];
+    });
+    ipcMain.handle('nub:layout-dock-all', (_ev, edge) => dockAllStickiesToEdge(edge || 'right'));
+    ipcMain.handle('nub:layout-restore-all', () => restoreAllStickiesExpanded());
+    ipcMain.handle('nub:layout-align-grid', () => alignAllStickiesRightGrid());
+    ipcMain.handle('nub:set-sticky-material', (_ev, material) => {
+      const mat = material === 'acrylic' || material === 'mica' ? material : 'solid';
+      desktopState.stickyMaterial = mat;
+      let nativeSupported = isWin11MaterialSupported();
+      for (const entry of stickyEntries.values()) {
+        if (!entry.win.isDestroyed()) {
+          const r = applyStickyMaterialToWindow(entry.win, mat);
+          nativeSupported = r.nativeSupported;
+          sendStickyState(entry);
+        }
+      }
+      persistDesktopStateNow();
+      return { ok: true, stickyMaterial: mat, nativeMaterialSupported: nativeSupported };
+    });
+
+    // ===== 持续强提醒交互式系统 Toast 通知 IPC =====
+    ipcMain.handle('nub:get-pending-reminder-toast', () => pendingReminderToastPayload);
+    ipcMain.on('nub:show-reminder-toast', (_ev, payload) => {
+      showReminderToastWindow(payload);
+    });
+    ipcMain.on('nub:act-reminder-toast', (_ev, payload) => {
+      pendingReminderToastPayload = null;
+      if (reminderToastWin && !reminderToastWin.isDestroyed()) {
+        reminderToastWin.hide();
+      }
+      if (payload?.action && payload.action !== 'dismiss') {
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.webContents.send('nub:reminder-action', payload);
+        }
+        for (const entry of stickyEntries.values()) {
+          if (!entry.win.isDestroyed()) {
+            entry.win.webContents.send('nub:reminder-action', payload);
+          }
+        }
       }
     });
 
@@ -1314,6 +1736,9 @@ if (!gotLock) {
         autoLaunch,
         restoreStickies: desktopState.restoreStickies,
         closeBehavior: desktopState.closeBehavior,
+        stickyMaterial: desktopState.stickyMaterial,
+        nativeMaterialSupported: isWin11MaterialSupported(),
+        lastUpdateCheckAt,
         appVersion: app.getVersion(),
       };
     });
@@ -1346,7 +1771,7 @@ if (!gotLock) {
       return await checkLatestReleaseInfo();
     });
 
-    // ===== 软件内一键下载并自动静默覆盖安装替换新版本 + 重新打开新版本 =====
+    // ===== 软件内一键增量差分(.blockmap)/全量下载并静默覆盖安装替换 + 自动重新打开新版本 =====
     ipcMain.handle('nub:download-and-install-update', async (_ev, opts = {}) => {
       const sendProgress = (payload) => {
         if (mainWin && !mainWin.isDestroyed()) {
@@ -1356,6 +1781,8 @@ if (!gotLock) {
 
       try {
         let downloadUrl = opts?.downloadUrl || '';
+        let blockmapUrl = opts?.blockmapUrl || '';
+        let expectedSha512 = opts?.sha512 || '';
         let latestVersion = String(opts?.latestVersion || '').replace(/^v/i, '');
 
         if (!downloadUrl) {
@@ -1371,105 +1798,80 @@ if (!gotLock) {
             throw new Error('最新版本未找到 Windows 安装包 (.exe)');
           }
           downloadUrl = info.downloadUrl;
+          blockmapUrl = info.blockmapUrl || `${downloadUrl}.blockmap`;
+          expectedSha512 = info.sha512 || '';
+        } else if (!blockmapUrl) {
+          blockmapUrl = `${downloadUrl}.blockmap`;
         }
 
         const safeVer = (latestVersion || 'latest').replace(/[^0-9A-Za-z._-]/g, '');
         const tempDir = app.getPath('temp');
         const partPath = path.join(tempDir, `Nub-Setup-${safeVer}.exe.part`);
         const installerPath = path.join(tempDir, `Nub-Setup-${safeVer}.exe`);
-        try {
-          if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-        } catch {
-          // 忽略
-        }
+        const newBlockmapTempPath = path.join(tempDir, `Nub-Setup-${safeVer}.exe.blockmap`);
 
-        sendProgress({ phase: 'downloading', percent: 0, message: `正在下载 v${safeVer}…` });
-        // 使用 Electron net.fetch 自动继承 Windows 系统代理和 TLS 栈
-        const dlRes = await net.fetch(downloadUrl, {
-          headers: { 'User-Agent': 'Nub-Desktop' },
-          redirect: 'follow',
+        // 差分更新基线缓存目录（支持通过环境变量 NUB_UPDATE_BASE_EXE / NUB_UPDATE_BASE_BLOCKMAP 指定测试基线）
+        const cacheDir = path.join(app.getPath('userData'), 'updater-cache');
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const cacheBaseExe = path.join(cacheDir, 'base.exe');
+        const cacheBaseBm = path.join(cacheDir, 'base.blockmap');
+        const baseExePath = process.env.NUB_UPDATE_BASE_EXE || cacheBaseExe;
+        const baseBlockmapPath = process.env.NUB_UPDATE_BASE_BLOCKMAP || cacheBaseBm;
+
+        const minSizeBytes = process.env.NUB_UPDATE_ALLOW_SMALL === '1' ? 1024 : 1024 * 1024;
+        const dlStat = await downloadInstallerSmart({
+          downloadUrl,
+          blockmapUrl,
+          expectedSha512,
+          baseExePath,
+          baseBlockmapPath,
+          partPath,
+          destPath: installerPath,
+          newBlockmapSavePath: newBlockmapTempPath,
+          minSizeBytes,
+          netFetch: (u, init) => net.fetch(u, init),
+          onProgress: (p) => sendProgress(p),
         });
-        if (!dlRes.ok || !dlRes.body) {
-          throw new Error(`下载安装包失败 (HTTP ${dlRes.status})`);
-        }
 
-        const totalBytes = Number(dlRes.headers.get('content-length') || 0);
-        const ws = fs.createWriteStream(partPath);
-        const reader = dlRes.body.getReader();
-        let receivedBytes = 0;
-        let lastEmitAt = 0;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            const buf = Buffer.from(value);
-            if (!ws.write(buf)) {
-              await once(ws, 'drain');
-            }
-            receivedBytes += buf.byteLength;
-            const now = Date.now();
-            if (now - lastEmitAt >= 120) {
-              lastEmitAt = now;
-              const percent = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
-              sendProgress({
-                phase: 'downloading',
-                percent,
-                receivedBytes,
-                totalBytes,
-                message: `正在下载 v${safeVer} (${percent}%)`,
-              });
-            }
+        // 缓存新版基线 .exe 与 .blockmap 供未来小版本直接启用增量差分下载
+        try {
+          if (fs.existsSync(newBlockmapTempPath)) {
+            fs.copyFileSync(newBlockmapTempPath, cacheBaseBm);
+            fs.unlinkSync(newBlockmapTempPath);
           }
+          fs.copyFileSync(installerPath, cacheBaseExe);
+        } catch {
+          // 缓存失败不影响本次安装
         }
-        await new Promise((resolve, reject) => {
-          ws.on('finish', resolve);
-          ws.on('error', reject);
-          ws.end();
+
+        const modeDesc =
+          dlStat.mode === 'differential'
+            ? `增量差分完成（仅下载 ${(dlStat.downloadedBytes / 1048576).toFixed(2)} MB，节省 ${(dlStat.savedBytes / 1048576).toFixed(1)} MB），正在静默替换并重启…`
+            : '下载完成，正在静默替换安装并重新打开…';
+        sendProgress({
+          phase: 'installing',
+          mode: dlStat.mode,
+          percent: 100,
+          receivedBytes: dlStat.downloadedBytes,
+          totalBytes: dlStat.totalBytes,
+          savedBytes: dlStat.savedBytes,
+          message: modeDesc,
         });
 
-        const stat = fs.statSync(partPath);
-        const minSize = process.env.NUB_UPDATE_ALLOW_SMALL === '1' ? 1024 : 1024 * 1024;
-        if (stat.size < minSize) {
-          throw new Error(`安装包下载不完整（仅 ${stat.size} 字节），请重试`);
-        }
-
-        // 校验 Windows PE 可执行文件头 "MZ" (0x4D 0x5A)，杜绝将代理错误页误当安装包
-        const headBuf = Buffer.alloc(2);
-        const fd = fs.openSync(partPath, 'r');
-        try {
-          fs.readSync(fd, headBuf, 0, 2, 0);
-        } finally {
-          fs.closeSync(fd);
-        }
-        if (headBuf[0] !== 0x4d || headBuf[1] !== 0x5a) {
-          throw new Error('下载的文件不是有效的 Windows 安装程序，请检查网络或代理设置');
-        }
-
-        try {
-          if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath);
-        } catch {
-          // 忽略
-        }
-        fs.renameSync(partPath, installerPath);
-
-        sendProgress({ phase: 'installing', percent: 100, message: '下载完成，正在静默替换安装并重新打开…' });
-
-        // 仅在正式安装版（或显式启用测试标志）执行覆盖替换重启；未打包开发模式返回已下载路径
         const forceExecInstall = process.env.NUB_UPDATE_FORCE_EXEC === '1';
         if (!app.isPackaged && !forceExecInstall) {
           return {
             ok: true,
             devSkippedInstall: true,
             installerPath,
+            mode: dlStat.mode,
+            downloadedBytes: dlStat.downloadedBytes,
+            totalBytes: dlStat.totalBytes,
+            savedBytes: dlStat.savedBytes,
             message: `开发模式已下载安装包至 ${installerPath}`,
           };
         }
 
-        // 生成 UTF-8 BOM PowerShell 后台更新器脚本：
-        // 1. 精准等待旧主进程 PID 与同安装目录下所有 Nub.exe 彻底释放文件锁（绝不使用会因无 stdin 而报错的 timeout /t）
-        // 2. 以 NSIS 官方静默覆盖语法 /S /D=<installDir>（/D= 位于末尾且不带引号）静默替换旧版
-        // 3. 安装完成后自动重新拉起新版 Nub.exe 并记录日志至 %TEMP%\nub-updater.log
         const currentExe = process.env.NUB_UPDATE_TARGET_EXE || process.execPath;
         const installDir = path.dirname(currentExe);
         const logPath = path.join(tempDir, 'nub-updater.log');
@@ -1486,9 +1888,8 @@ if (!gotLock) {
           `$installDir = '${escPs(installDir)}'`,
           `$targetExe = '${escPs(currentExe)}'`,
           `$vbsFile = '${escPs(vbsPath)}'`,
-          `Write-Log "=== Start auto update to v${safeVer} (oldPid=$oldPid) ==="`,
+          `Write-Log "=== Start auto update to v${safeVer} (mode=${dlStat.mode}, downloaded=${dlStat.downloadedBytes}/${dlStat.totalBytes}, oldPid=$oldPid) ==="`,
           `Write-Log "Installer: $installer | InstallDir: $installDir"`,
-          `# 1. 等待旧主进程与同安装目录进程退出释放 app.asar 锁`,
           `for ($i = 0; $i -lt 45; $i++) {`,
           `  $alive = Get-Process -Id $oldPid -ErrorAction SilentlyContinue`,
           `  if (-not $alive) { break }`,
@@ -1504,13 +1905,11 @@ if (!gotLock) {
           `  Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue`,
           `}`,
           `Start-Sleep -Milliseconds 600`,
-          `# 2. 执行 NSIS 静默覆盖安装（/S 区分大小写，/D= 放最后且无引号）`,
           `Write-Log "Launching NSIS installer silently..."`,
           `$argLine = "/S /D=$installDir"`,
           `$proc = Start-Process -FilePath $installer -ArgumentList $argLine -Wait -PassThru`,
           `Write-Log "NSIS installer exited with code=$($proc.ExitCode)"`,
           `Start-Sleep -Milliseconds 900`,
-          `# 3. 安装完成后自动重新打开新版本`,
           `if (Test-Path $targetExe) {`,
           `  Write-Log "Relaunching updated app: $targetExe"`,
           `  Start-Process -FilePath $targetExe -WorkingDirectory $installDir`,
@@ -1522,12 +1921,8 @@ if (!gotLock) {
           `Remove-Item -LiteralPath $vbsFile -Force -ErrorAction SilentlyContinue`,
           `Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue`,
         ].join('\r\n');
-        // 写入 UTF-8 BOM 以确保 Windows PowerShell 5.1 正确解析中文安装路径
         fs.writeFileSync(psPath, '\uFEFF' + psScript, 'utf-8');
 
-        // 关键：Windows 11 上对 cmd.exe/powershell.exe 使用 detached:true 会被剥离控制台并静默秒退；
-        // 使用原生 GUI 宿主 wscript.exe 托管隐藏运行 PowerShell（UTF-16LE BOM 兼容任意中文用户名路径），
-        // 100% 脱离父进程且零黑框闪烁，在旧版 app.exit(0) 后稳定完成覆盖安装并自动重新打开新版本！
         const sysRoot = process.env.SystemRoot || 'C:\\Windows';
         const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
         const wscriptExe = path.join(sysRoot, 'System32', 'wscript.exe');
@@ -1542,42 +1937,30 @@ if (!gotLock) {
         });
         updater.unref();
 
-        // 返回 IPC 后立刻优雅释放全部窗口/托盘/本地端口并秒速退出，确保安装器 0 占用直接覆盖
         setTimeout(() => {
           persistDesktopStateNow();
           isQuitting = true;
-          try {
-            globalShortcut.unregisterAll();
-          } catch {
-            // 忽略
-          }
-          try {
-            if (tray) {
-              tray.destroy();
-              tray = null;
-            }
-          } catch {
-            // 忽略
-          }
-          try {
-            if (staticServer) {
-              staticServer.close();
-              staticServer = null;
-            }
-          } catch {
-            // 忽略
-          }
+          try { globalShortcut.unregisterAll(); } catch {}
+          try { if (tray) { tray.destroy(); tray = null; } } catch {}
+          try { if (staticServer) { staticServer.close(); staticServer = null; } } catch {}
           for (const win of BrowserWindow.getAllWindows()) {
-            try {
-              if (!win.isDestroyed()) win.destroy();
-            } catch {
-              // 忽略
-            }
+            try { if (!win.isDestroyed()) win.destroy(); } catch {}
           }
           app.exit(0);
         }, 280);
 
-        return { ok: true, installing: true, latestVersion: safeVer, updaterLog: logPath };
+        return {
+          ok: true,
+          installing: true,
+          mode: dlStat.mode,
+          downloadedBytes: dlStat.downloadedBytes,
+          totalBytes: dlStat.totalBytes,
+          savedBytes: dlStat.savedBytes,
+          reusedChunks: dlStat.reusedChunks,
+          totalChunks: dlStat.totalChunks,
+          latestVersion: safeVer,
+          updaterLog: logPath,
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         sendProgress({ phase: 'error', percent: 0, message: `自动更新失败：${msg}` });
@@ -1590,6 +1973,7 @@ if (!gotLock) {
     persistDesktopStateNow();
     isQuitting = true;
     if (hoverPollTimer) clearInterval(hoverPollTimer);
+    if (updateCheckTimer) clearInterval(updateCheckTimer);
   });
 
   app.on('will-quit', () => {

@@ -233,6 +233,16 @@ export function createSeedSnapshot(): NubSnapshot {
             { name: '出行', group: '个人', color: 'amber', mark: true, countdown: true },
             { name: '运动', group: '个人', color: 'teal' },
           ],
+          filters: [
+            {
+              id: 'smart_work_high_3d',
+              name: '高优工作 · 3天内',
+              priorities: ['high'],
+              dueWithinDays: 3,
+              includeOverdue: true,
+              tags: ['工作'],
+            },
+          ],
         },
       },
     ],

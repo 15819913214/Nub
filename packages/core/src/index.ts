@@ -5,5 +5,6 @@ export * from './repeat';
 export * from './board';
 export * from './rail';
 export * from './when';
+export * from './smartFilter';
 export * from './recap';
 export * from './mutate';

@@ -38,6 +38,34 @@ contextBridge.exposeInMainWorld('nubDesktop', {
   setStickyOpacity: (noteId, opacity) => ipcRenderer.send('nub:opacity-sticky', { noteId, opacity }),
   setStickyClickThrough: (noteId, locked) => ipcRenderer.send('nub:clickthrough-sticky', { noteId, locked }),
   closeStickyWindow: (noteId) => ipcRenderer.send('nub:close-sticky', { noteId }),
+
+  // ===== 多便签胶囊聚合停靠条 + 全局桌面快捷布局 + Win11 材质 =====
+  peekDockedSticky: (noteId) => ipcRenderer.send('nub:peek-docked-sticky', { noteId }),
+  getDockBarItems: (edge) => ipcRenderer.invoke('nub:get-dock-bar-items', edge),
+  onDockBarItems: (cb) => {
+    const handler = (_ev, payload) => cb(payload);
+    ipcRenderer.on('nub:dock-bar-items', handler);
+    return () => ipcRenderer.removeListener('nub:dock-bar-items', handler);
+  },
+  dockAllStickies: (edge) => ipcRenderer.invoke('nub:layout-dock-all', edge || 'right'),
+  restoreAllStickies: () => ipcRenderer.invoke('nub:layout-restore-all'),
+  alignStickiesGrid: () => ipcRenderer.invoke('nub:layout-align-grid'),
+  setStickyMaterial: (material) => ipcRenderer.invoke('nub:set-sticky-material', material),
+
+  // ===== 持续强提醒交互式系统 Toast 通知 =====
+  showReminderToast: (payload) => ipcRenderer.send('nub:show-reminder-toast', payload),
+  actReminderToast: (payload) => ipcRenderer.send('nub:act-reminder-toast', payload),
+  getPendingReminderToast: () => ipcRenderer.invoke('nub:get-pending-reminder-toast'),
+  onReminderToastShow: (cb) => {
+    const handler = (_ev, payload) => cb(payload);
+    ipcRenderer.on('nub:reminder-toast-show', handler);
+    return () => ipcRenderer.removeListener('nub:reminder-toast-show', handler);
+  },
+  onReminderAction: (cb) => {
+    const handler = (_ev, payload) => cb(payload);
+    ipcRenderer.on('nub:reminder-action', handler);
+    return () => ipcRenderer.removeListener('nub:reminder-action', handler);
+  },
   onStickyState: (cb) => {
     const handler = (_ev, payload) => cb(payload);
     ipcRenderer.on('nub:sticky-state', handler);

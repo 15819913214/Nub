@@ -151,17 +151,26 @@ export const SettingsView: React.FC = () => {
   const [newPin, setNewPin] = useState('');
   const [generatedRecovery, setGeneratedRecovery] = useState<string | null>(null);
 
-  // 原生 Windows 客户端设置状态（开机自启 / 自动恢复桌面便签 / 关闭按钮策略 / 版本更新检查）
+  // 原生 Windows 客户端设置状态（开机自启 / 恢复桌面便签 / 关闭策略 / Win11 材质 / 自动更新）
   const [desktopBridgeReady, setDesktopBridgeReady] = useState(false);
   const [autoLaunch, setAutoLaunch] = useState(false);
   const [restoreStickies, setRestoreStickies] = useState(true);
   const [closeBehavior, setCloseBehavior] = useState<'ask' | 'tray' | 'quit'>('ask');
-  const [appVersion, setAppVersion] = useState('1.2.1');
+  const [stickyMaterial, setStickyMaterialState] = useState<'solid' | 'acrylic' | 'mica'>('solid');
+  const [nativeMaterialSupported, setNativeMaterialSupported] = useState(false);
+  const [lastUpdateCheckAt, setLastUpdateCheckAt] = useState<number>(0);
+  const [appVersion, setAppVersion] = useState('1.2.2');
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingNow, setUpdatingNow] = useState(false);
   const [updatePercent, setUpdatePercent] = useState<number>(0);
-  const [availableUpdate, setAvailableUpdate] = useState<{ latestVersion: string; downloadUrl: string } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    latestVersion: string;
+    downloadUrl: string;
+    blockmapUrl?: string;
+    sha512?: string;
+    releaseNotes?: string;
+  } | null>(null);
   const autoCheckedAboutRef = useRef(false);
 
   // Alt+Space 快记浮窗自由样式调试状态
@@ -183,6 +192,9 @@ export const SettingsView: React.FC = () => {
             autoLaunch: boolean;
             restoreStickies: boolean;
             closeBehavior?: 'ask' | 'tray' | 'quit';
+            stickyMaterial?: 'solid' | 'acrylic' | 'mica';
+            nativeMaterialSupported?: boolean;
+            lastUpdateCheckAt?: number;
             appVersion: string;
           }>;
         };
@@ -197,6 +209,15 @@ export const SettingsView: React.FC = () => {
         setRestoreStickies(st.restoreStickies !== false);
         if (st.closeBehavior === 'ask' || st.closeBehavior === 'tray' || st.closeBehavior === 'quit') {
           setCloseBehavior(st.closeBehavior);
+        }
+        if (st.stickyMaterial === 'solid' || st.stickyMaterial === 'acrylic' || st.stickyMaterial === 'mica') {
+          setStickyMaterialState(st.stickyMaterial);
+        }
+        if (typeof st.nativeMaterialSupported === 'boolean') {
+          setNativeMaterialSupported(st.nativeMaterialSupported);
+        }
+        if (typeof st.lastUpdateCheckAt === 'number') {
+          setLastUpdateCheckAt(st.lastUpdateCheckAt);
         }
         if (st.appVersion) setAppVersion(st.appVersion);
       })
@@ -244,12 +265,29 @@ export const SettingsView: React.FC = () => {
     setCheckingUpdate(true);
     bridge
       .checkForUpdates()
-      .then((r) => {
+      .then((r: {
+        currentVersion: string;
+        latestVersion?: string;
+        hasUpdate?: boolean;
+        downloadUrl?: string;
+        blockmapUrl?: string;
+        sha512?: string;
+        releaseNotes?: string;
+        checkedAt?: number;
+        error?: string;
+      } | undefined) => {
         if (!r) return;
+        if (r.checkedAt) setLastUpdateCheckAt(r.checkedAt);
         if (r.error) {
           setUpdateMsg(r.error);
         } else if (r.hasUpdate && r.downloadUrl && r.latestVersion) {
-          setAvailableUpdate({ latestVersion: r.latestVersion, downloadUrl: r.downloadUrl });
+          setAvailableUpdate({
+            latestVersion: r.latestVersion,
+            downloadUrl: r.downloadUrl,
+            blockmapUrl: r.blockmapUrl,
+            sha512: r.sha512,
+            releaseNotes: r.releaseNotes,
+          });
           setUpdateMsg(`发现新版本 v${r.latestVersion}`);
         } else {
           setUpdateMsg(`已是最新版本 v${r.currentVersion}`);
@@ -1006,6 +1044,110 @@ export const SettingsView: React.FC = () => {
                   <option value={1}>前一天 20:00</option>
                 </select>
               </div>
+
+              {/* 持续强提醒模式（可配置间隔与次数 + 系统交互 Toast 通知测试） */}
+              <div className="pt-4 border-t space-y-3" style={{ borderColor: 'var(--outline-variant)' }}>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="font-semibold">开启持续强提醒模式</span>
+                  <input
+                    data-persistent-remind-toggle="true"
+                    type="checkbox"
+                    checked={prefs.persistent_reminder?.enabled !== false}
+                    onChange={(e) =>
+                      updatePrefs({
+                        persistent_reminder: {
+                          enabled: e.target.checked,
+                          interval_minutes: prefs.persistent_reminder?.interval_minutes ?? 5,
+                          max_repeats: prefs.persistent_reminder?.max_repeats ?? 3,
+                        },
+                      })
+                    }
+                    className="w-4 h-4 accent-[var(--primary)] cursor-pointer"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span>重复提醒间隔</span>
+                  <select
+                    data-persistent-remind-interval="true"
+                    value={prefs.persistent_reminder?.interval_minutes ?? 5}
+                    onChange={(e) =>
+                      updatePrefs({
+                        persistent_reminder: {
+                          enabled: prefs.persistent_reminder?.enabled !== false,
+                          interval_minutes: Number(e.target.value),
+                          max_repeats: prefs.persistent_reminder?.max_repeats ?? 3,
+                        },
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border text-xs"
+                    style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                  >
+                    <option value={1}>每 1 分钟</option>
+                    <option value={3}>每 3 分钟</option>
+                    <option value={5}>每 5 分钟</option>
+                    <option value={10}>每 10 分钟</option>
+                    <option value={15}>每 15 分钟</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span>最大重复次数</span>
+                  <select
+                    data-persistent-remind-max="true"
+                    value={prefs.persistent_reminder?.max_repeats ?? 3}
+                    onChange={(e) =>
+                      updatePrefs({
+                        persistent_reminder: {
+                          enabled: prefs.persistent_reminder?.enabled !== false,
+                          interval_minutes: prefs.persistent_reminder?.interval_minutes ?? 5,
+                          max_repeats: Number(e.target.value),
+                        },
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border text-xs"
+                    style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
+                  >
+                    <option value={1}>1 次</option>
+                    <option value={2}>2 次</option>
+                    <option value={3}>3 次</option>
+                    <option value={5}>5 次</option>
+                    <option value={8}>8 次</option>
+                  </select>
+                </div>
+
+                <div className="pt-1 flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-test-reminder-toast="true"
+                    disabled={!desktopBridgeReady}
+                    onClick={() => {
+                      const targetTask = snapshot.tasks.find((t) => t.done_at === null && !t.dropped);
+                      const bridge = (
+                        window as unknown as {
+                          nubDesktop?: {
+                            showReminderToast?: (p: Record<string, unknown>) => void;
+                          };
+                        }
+                      ).nubDesktop;
+                      if (!targetTask || !bridge?.showReminderToast) return;
+                      bridge.showReminderToast({
+                        id: `test_${Date.now()}`,
+                        taskId: targetTask.id,
+                        title: targetTask.title,
+                        dueLabel: targetTask.due?.time ? `${targetTask.due.date} ${targetTask.due.time}` : '现在到期',
+                        folderId: targetTask.folder_id,
+                        repeatIndex: 1,
+                        maxRepeats: prefs.persistent_reminder?.max_repeats ?? 3,
+                        persistent: prefs.persistent_reminder?.enabled !== false,
+                      });
+                    }}
+                    className="nub-btn-glass h-8 px-3.5 text-xs font-medium disabled:opacity-40"
+                  >
+                    发送交互式强提醒测试通知
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1723,8 +1865,118 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                   </div>
                 </div>
 
-                {/* 一键检查并自动下载覆盖安装替换新版本 */}
+                {/* Win11 原生云母 / 亚克力桌面便签材质设置（非 Win11 自动平滑降级） */}
+                <div className="flex items-center justify-between gap-3 flex-wrap pt-2 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold">桌面便签毛玻璃材质</span>
+                    <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}>
+                      {nativeMaterialSupported ? 'Win11 原生支持' : '毛玻璃降级'}
+                    </span>
+                  </div>
+                  <div className="flex p-0.5 rounded-xl text-xs" style={{ background: 'var(--surface-container)' }}>
+                    {(
+                      [
+                        ['solid', '纯黑棱镜'],
+                        ['acrylic', '亚克力'],
+                        ['mica', '云母'],
+                      ] as const
+                    ).map(([mat, label]) => (
+                      <button
+                        key={mat}
+                        type="button"
+                        data-settings-material={mat}
+                        disabled={!desktopBridgeReady}
+                        onClick={async () => {
+                          const bridge = (
+                            window as unknown as {
+                              nubDesktop?: {
+                                setStickyMaterial?: (m: 'solid' | 'acrylic' | 'mica') => Promise<{
+                                  ok: boolean;
+                                  stickyMaterial?: 'solid' | 'acrylic' | 'mica';
+                                  nativeMaterialSupported?: boolean;
+                                }>;
+                              };
+                            }
+                          ).nubDesktop;
+                          const res = await bridge?.setStickyMaterial?.(mat);
+                          if (res?.ok) {
+                            setStickyMaterialState(mat);
+                            if (typeof res.nativeMaterialSupported === 'boolean') {
+                              setNativeMaterialSupported(res.nativeMaterialSupported);
+                            }
+                            showToast({ message: `已切换桌面便签材质为「${label}」` });
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg font-medium cursor-pointer disabled:opacity-40"
+                        style={{
+                          background: stickyMaterial === mat ? 'var(--seg-on)' : 'transparent',
+                          color: stickyMaterial === mat ? 'var(--on-surface)' : 'var(--on-surface-variant)',
+                          boxShadow: stickyMaterial === mat ? 'var(--shadow-1)' : undefined,
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 桌面便签全局快捷布局（托盘菜单 + 全局热键 + 一键触发） */}
+                <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <div className="text-xs font-semibold">桌面全局快捷布局</div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-layout-dock-all="true"
+                      disabled={!desktopBridgeReady}
+                      onClick={async () => {
+                        const b = (window as unknown as { nubDesktop?: { dockAllStickies?: (e?: string) => Promise<unknown> } }).nubDesktop;
+                        await b?.dockAllStickies?.('right');
+                        showToast({ message: '已将全部便签贴边隐藏' });
+                      }}
+                      className="nub-btn-glass h-8 px-3 text-xs font-medium disabled:opacity-40"
+                    >
+                      一键全部贴边 (Ctrl+Alt+H)
+                    </button>
+                    <button
+                      type="button"
+                      data-layout-restore-all="true"
+                      disabled={!desktopBridgeReady}
+                      onClick={async () => {
+                        const b = (window as unknown as { nubDesktop?: { restoreAllStickies?: () => Promise<unknown> } }).nubDesktop;
+                        await b?.restoreAllStickies?.();
+                        showToast({ message: '已恢复展开全部便签' });
+                      }}
+                      className="nub-btn-glass h-8 px-3 text-xs font-medium disabled:opacity-40"
+                    >
+                      一键恢复展开 (Ctrl+Alt+S)
+                    </button>
+                    <button
+                      type="button"
+                      data-layout-align-grid="true"
+                      disabled={!desktopBridgeReady}
+                      onClick={async () => {
+                        const b = (window as unknown as { nubDesktop?: { alignStickiesGrid?: () => Promise<unknown> } }).nubDesktop;
+                        await b?.alignStickiesGrid?.();
+                        showToast({ message: '已按网格对齐所有桌面便签' });
+                      }}
+                      className="nub-btn-glass h-8 px-3 text-xs font-medium disabled:opacity-40"
+                    >
+                      一键右侧网格对齐 (Ctrl+Alt+G)
+                    </button>
+                  </div>
+                </div>
+
+                {/* 一键检查并自动增量差分(.blockmap)/全量下载覆盖安装替换新版本 */}
                 <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+                  <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    <span>每 6 小时后台定时静默检查 · 支持 .blockmap 增量差分更新</span>
+                    {lastUpdateCheckAt > 0 && (
+                      <span className="font-mono tabular-nums">
+                        上次检查 {new Date(lastUpdateCheckAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                      </span>
+                    )}
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -1739,10 +1991,16 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                                 latestVersion?: string;
                                 hasUpdate?: boolean;
                                 downloadUrl?: string;
+                                blockmapUrl?: string;
+                                sha512?: string;
+                                releaseNotes?: string;
+                                checkedAt?: number;
                                 error?: string;
                               }>;
                               downloadAndInstallUpdate?: (opts?: {
                                 downloadUrl?: string;
+                                blockmapUrl?: string;
+                                sha512?: string;
                                 latestVersion?: string;
                               }) => Promise<{ ok: boolean; upToDate?: boolean; error?: string; message?: string }>;
                             };
@@ -1754,11 +2012,10 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                           return;
                         }
 
-                        // 若已检测到新版本，点击直接下载并自动安装替换；否则先检测，有新版本立即自动开始下载安装！
                         if (availableUpdate) {
                           setUpdatingNow(true);
                           setUpdatePercent(0);
-                          setUpdateMsg(`正在下载 v${availableUpdate.latestVersion}…`);
+                          setUpdateMsg(`正在准备更新 v${availableUpdate.latestVersion}…`);
                           const res = await bridge.downloadAndInstallUpdate(availableUpdate);
                           if (!res.ok) {
                             setUpdatingNow(false);
@@ -1775,18 +2032,23 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                         try {
                           const r = await bridge.checkForUpdates?.();
                           if (!r) return;
+                          if (r.checkedAt) setLastUpdateCheckAt(r.checkedAt);
                           if (r.error) {
                             setUpdateMsg(r.error);
                           } else if (r.hasUpdate && r.downloadUrl && r.latestVersion) {
-                            setAvailableUpdate({ latestVersion: r.latestVersion, downloadUrl: r.downloadUrl });
+                            const updObj = {
+                              latestVersion: r.latestVersion,
+                              downloadUrl: r.downloadUrl,
+                              blockmapUrl: r.blockmapUrl,
+                              sha512: r.sha512,
+                              releaseNotes: r.releaseNotes,
+                            };
+                            setAvailableUpdate(updObj);
                             setCheckingUpdate(false);
                             setUpdatingNow(true);
                             setUpdatePercent(0);
                             setUpdateMsg(`发现 v${r.latestVersion}，正在自动下载并安装替换…`);
-                            const instRes = await bridge.downloadAndInstallUpdate({
-                              downloadUrl: r.downloadUrl,
-                              latestVersion: r.latestVersion,
-                            });
+                            const instRes = await bridge.downloadAndInstallUpdate(updObj);
                             if (!instRes.ok) {
                               setUpdatingNow(false);
                               setUpdateMsg(instRes.error || '自动更新失败');
@@ -1818,6 +2080,20 @@ Stdio:    npx tsx packages/cli/src/index.ts mcp`}</pre>
                       </span>
                     )}
                   </div>
+
+                  {availableUpdate?.releaseNotes && (
+                    <div
+                      data-settings-update-notes="true"
+                      className="p-3 rounded-xl text-[11.5px] leading-relaxed whitespace-pre-line max-h-[140px] overflow-y-auto nub-scroll border"
+                      style={{
+                        background: 'var(--surface-low)',
+                        borderColor: 'var(--outline-variant)',
+                        color: 'var(--on-surface-variant)',
+                      }}
+                    >
+                      {availableUpdate.releaseNotes}
+                    </div>
+                  )}
 
                   {updatingNow && (
                     <div className="w-full h-2 rounded-full overflow-hidden" style={{ background: 'var(--surface-container)' }}>
